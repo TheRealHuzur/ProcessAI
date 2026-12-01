@@ -93,7 +93,7 @@ test("Verwaltung nur mit Passwort", async () => {
   assert.equal((await admin("/api/verwaltung/anmelden", { method: "POST", body: { passwort: "falsch" } })).status, 401);
   assert.equal((await admin("/api/verwaltung/anmelden", { method: "POST", body: { passwort: "admin-geheim" } })).status, 200);
   const m = await admin("/api/verwaltung/module");
-  assert.deepEqual(m.daten.module.map((x) => x.id), ["handbuch", "notizen"]);
+  assert.deepEqual(m.daten.module.map((x) => x.id), ["handbuch", "modellierung", "notizen"]);
 });
 
 test("Mandanten anlegen; Benutzername eindeutig, Passwort mit Mindestlänge", async () => {
@@ -329,7 +329,7 @@ test("Weiteres Modul ohne Änderung am Kontokern: freischalten, eigene Daten je 
 test("Migrationen je Bereich: erneutes Öffnen ändert nichts, neues Modul kommt dazu", () => {
   const db = oeffnePortalDatenbank(tmp, [...MODULE, notizen]);
   const stand = db.prepare("SELECT bereich, version FROM schema_stand ORDER BY bereich").all().map((z) => [z.bereich, z.version]);
-  assert.deepEqual(stand, [["konten", 2], ["modul:handbuch", 4], ["modul:notizen", 1]]);
+  assert.deepEqual(stand, [["konten", 2], ["modul:handbuch", 4], ["modul:modellierung", 1], ["modul:notizen", 1]]);
   db.close();
 });
 
@@ -451,7 +451,7 @@ test("Jedes Modul nennt ein vorhandenes Icon und einen Buttontext", () => {
 });
 
 test("Alle Seiten des Portals nutzen die zentrale Stilvorlage", () => {
-  const seiten = ["portal/oberflaeche/index.html", "portal/oberflaeche/verwaltung/index.html", "portal/module/handbuch/oberflaeche/index.html"];
+  const seiten = ["portal/oberflaeche/index.html", "portal/oberflaeche/verwaltung/index.html", "portal/module/handbuch/oberflaeche/index.html", "portal/module/modellierung/oberflaeche/index.html"];
   for (const seite of seiten) {
     const html = fs.readFileSync(path.join(__dirname, "..", seite), "utf8");
     assert.ok(html.includes('href="/stil/prozesspilot.css"'), seite);

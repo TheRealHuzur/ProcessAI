@@ -1,0 +1,105 @@
+/* ProzessPilot · Baustein Modellierung: Arbeitsfläche, Seitenfeld, Prozessregister.
+   Nach docs/styleguide/STYLEGUIDE_ProzessPilot.md; setzt kern/stil/prozesspilot.css voraus (Farben, Schriften, pp-field, pp-btn). */
+
+/* ---------- Editorfläche ---------- */
+.pp-af-flaeche { position: relative; min-height: 0; background: var(--pp-white); overflow: hidden; }
+.pp-af-flaeche .djs-container, .pp-af-flaeche .djs-palette, .pp-af-flaeche .djs-popup, .pp-af-flaeche .djs-context-pad { font-family: var(--pp-font-body); }
+.pp-af-flaeche .djs-palette { margin-top: 12px; margin-left: 12px; border: 1px solid var(--pp-border); border-radius: var(--pp-radius); box-shadow: var(--pp-shadow-card); background: var(--pp-white); }
+.pp-af-flaeche .djs-palette .entry:hover, .pp-af-flaeche .djs-palette .highlighted-entry { color: var(--pp-teal); background: var(--pp-teal-soft); }
+
+/* Buch-Symbol an Schritten mit Arbeitshilfe oder weiteren Angaben */
+.pp-wissen-marker {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; padding: 0; border: none; border-radius: var(--pp-radius-sm);
+  background: var(--pp-teal); color: var(--pp-white); cursor: pointer;
+}
+.pp-wissen-marker:hover { background: var(--pp-teal-hover); }
+.pp-wissen-marker svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Umfang der Palette: Easy, Basis, Vollständig */
+.pp-af-modi { display: inline-flex; border: 1px solid var(--pp-border-field); border-radius: var(--pp-radius); overflow: hidden; }
+.pp-af-modus {
+  padding: 7px 14px; border: 0; background: var(--pp-white); color: var(--pp-text); cursor: pointer;
+  font-family: var(--pp-font-heading); font-weight: 600; font-size: 14px;
+  transition: background var(--pp-transition), color var(--pp-transition);
+}
+.pp-af-modus + .pp-af-modus { border-left: 1px solid var(--pp-border-field); }
+.pp-af-modus:hover { color: var(--pp-teal); }
+.pp-af-modus[aria-pressed="true"] { background: var(--pp-teal); color: var(--pp-white); }
+.pp-af-modus:focus-visible { outline: 2px solid var(--pp-teal); outline-offset: -2px; }
+
+/* ---------- Seitenfeld ---------- */
+.pp-af-seitenfeld { overflow-y: auto; padding: 20px 22px 28px; border-left: 1px solid var(--pp-border); background: var(--pp-white); }
+.pp-af-seitenfeld section { display: flex; flex-direction: column; gap: 6px; }
+.pp-af-seitenfeld .pp-label:first-of-type { margin-top: 0; }
+.pp-af-kopf { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.pp-af-typ { font-family: var(--pp-font-heading); font-weight: 700; font-size: 13px; letter-spacing: 1px; text-transform: uppercase; color: var(--pp-teal); }
+.pp-af-schliessen { display: inline-flex; padding: 4px; border: 0; background: transparent; color: var(--pp-text); cursor: pointer; border-radius: var(--pp-radius-sm); }
+.pp-af-schliessen:hover { color: var(--pp-teal); }
+.pp-af-schliessen svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.pp-af-textarea { min-height: 52px; resize: vertical; font: inherit; line-height: 1.5; }
+#pp-af-arbeitshilfe { min-height: 140px; }
+.pp-af-wissen { display: flex; flex-direction: column; gap: 6px; }
+.pp-af-hinweis { margin-top: 18px; font-size: 14px; }
+
+/* ---------- Prozessregister ---------- */
+.pp-reg { display: grid; grid-template-columns: minmax(240px, 300px) 1fr; gap: 0; min-height: 480px; }
+.pp-reg-spalte { padding: 28px; min-width: 0; }
+.pp-reg-spalte--baum { border-right: 1px solid var(--pp-border); }
+
+/* Baum */
+.pp-reg-baum, .pp-reg-baum ul { list-style: none; margin: 0; padding: 0; }
+.pp-reg-knoten { outline: none; }
+.pp-reg-reihe {
+  display: flex; align-items: center; gap: 6px; padding: 7px 8px; border-radius: var(--pp-radius-sm);
+  cursor: pointer; color: var(--pp-text); transition: background var(--pp-transition), color var(--pp-transition);
+}
+.pp-reg-reihe:hover { background: var(--pp-grey-50); color: var(--pp-teal); }
+.pp-reg-knoten[aria-selected="true"] > .pp-reg-reihe { background: var(--pp-teal-soft); color: var(--pp-navy); }
+.pp-reg-knoten[aria-selected="true"] > .pp-reg-reihe .pp-reg-name { font-weight: 700; }
+.pp-reg-knoten:focus-visible > .pp-reg-reihe { box-shadow: inset 0 0 0 2px var(--pp-teal); }
+.pp-reg-umschalter { display: inline-flex; width: 18px; height: 18px; flex-shrink: 0; color: var(--pp-text); }
+.pp-reg-umschalter svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--pp-transition); }
+.pp-reg-knoten[aria-expanded="true"] > .pp-reg-reihe .pp-reg-umschalter svg { transform: rotate(90deg); }
+.pp-reg-symbol { display: inline-flex; width: 18px; height: 18px; flex-shrink: 0; color: var(--pp-teal); }
+.pp-reg-symbol svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pp-reg-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+.pp-reg-aktionen { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--pp-border); }
+.pp-reg-form { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.pp-reg-form-knoepfe { display: flex; align-items: center; gap: 18px; margin-top: 8px; }
+.pp-reg-form .pp-btn--primary { padding: 9px 18px; font-size: 15px; }
+.pp-reg-meldung { margin-top: 12px; }
+
+/* Leiste über den Karten */
+.pp-reg-leiste { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 20px; margin-bottom: 22px; }
+.pp-reg-titel { font-size: 24px; overflow-wrap: anywhere; }
+.pp-reg-leiste-rechts { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.pp-reg-suche { width: 220px; padding-top: 10px; padding-bottom: 10px; }
+
+/* Kleine Prozesskarten: Name und bis zu drei Zeilen Beschreibung, feste Höhe */
+.pp-reg-karten { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); gap: 18px; }
+.pp-reg-karte {
+  display: flex; flex-direction: column; gap: 8px; height: 148px; padding: 18px 20px; overflow: hidden;
+  border-radius: var(--pp-radius); background: var(--pp-white); box-shadow: var(--pp-shadow-card);
+  border-top: 3px solid var(--pp-teal); color: var(--pp-text);
+  transition: box-shadow var(--pp-transition);
+}
+.pp-reg-karte:hover { box-shadow: var(--pp-shadow-card-hover); color: var(--pp-text); }
+.pp-reg-karte:focus-visible { outline: 2px solid var(--pp-teal); outline-offset: 3px; }
+.pp-reg-karte-name {
+  font-size: 17px; line-height: 1.3; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; flex-shrink: 0;
+}
+.pp-reg-karte-text {
+  font-size: 14px; line-height: 1.45; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.pp-reg-leer { margin-top: 6px; }
+
+@media (max-width: 767px) {
+  .pp-reg { grid-template-columns: 1fr; }
+  .pp-reg-spalte { padding: 20px; }
+  .pp-reg-spalte--baum { border-right: 0; border-bottom: 1px solid var(--pp-border); }
+  .pp-reg-suche { width: 100%; }
+  .pp-reg-leiste-rechts { width: 100%; }
+}

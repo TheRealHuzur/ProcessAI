@@ -15,8 +15,9 @@
 //   verwaltung(ctx) optional: Express-Router unter /api/verwaltung/m/<id>, nur für die Verwaltung
 //                 (Auswertung, Downloads); gleicher ctx wie router
 import handbuch from "./handbuch/modul.js";
+import modellierung from "./modellierung/modul.js";
 
-export const MODULE = [handbuch];
+export const MODULE = [handbuch, modellierung];
 
 export function pruefeModule(module) {
   const ids = new Set();

@@ -41,3 +41,21 @@ test("Dockerfile.portal enthält keinen KI-Code", () => {
   assert.ok(!kopiert("Dockerfile.portal").some((q) => q === "server" || q.startsWith("server/")));
   assert.ok(!erreichbar("portal/server.js").some((d) => d.startsWith("server/")));
 });
+
+// Browser-Dateien, die Portal-Seiten unter /kern/modellierung/ oder /stil/ laden, müssen im Image liegen
+// (der Import-Test oben sieht nur Server-Code)
+test("Dockerfile.portal enthält alle Browser-Dateien der Portal-Seiten", () => {
+  const quellen = kopiert("Dockerfile.portal");
+  const seiten = ["portal/oberflaeche/index.html", ...fs.readdirSync(path.join(ROOT, "portal", "module"), { withFileTypes: true })
+    .filter((d) => d.isDirectory()).map((d) => `portal/module/${d.name}/oberflaeche/index.html`)]
+    .filter((s) => fs.existsSync(path.join(ROOT, s)));
+  const fehlt = [];
+  for (const seite of seiten) {
+    const html = fs.readFileSync(path.join(ROOT, seite), "utf8");
+    for (const [, adresse] of html.matchAll(/(?:src|href)="\/(kern\/modellierung\/[^"]+|stil\/[^"]+)"/g)) {
+      const datei = adresse.startsWith("stil/") ? `kern/${adresse}` : adresse;
+      if (!fs.existsSync(path.join(ROOT, datei)) || !quellen.some((q) => datei === q || datei.startsWith(`${q}/`))) fehlt.push(`${seite}: ${datei}`);
+    }
+  }
+  assert.deepEqual(fehlt, []);
+});

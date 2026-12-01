@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Modellierung · ProzessPilot</title>
+  <meta name="robots" content="noindex, nofollow">
+  <!-- Gestaltung nach docs/styleguide/STYLEGUIDE_ProzessPilot.md -->
+  <link rel="stylesheet" href="/stil/prozesspilot.css">
+  <link rel="stylesheet" href="/kern/modellierung/vendor/bpmn-js/diagram-js.css">
+  <link rel="stylesheet" href="/kern/modellierung/vendor/bpmn-js/bpmn-js.css">
+  <link rel="stylesheet" href="/kern/modellierung/vendor/bpmn-js/bpmn-embedded.css">
+  <link rel="stylesheet" href="/kern/modellierung/arbeitsflaeche.css">
+  <style>
+    body.mo-im-editor .pp-page { height: 100vh; min-height: 0; }
+    .mo-register-karte { padding: 0; overflow: hidden; }
+
+    .mo-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .mo-leiste { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; padding: 12px 24px; border-bottom: 1px solid var(--pp-border); background: var(--pp-white); }
+    .mo-zurueck svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .mo-titel { font-size: 20px; min-width: 0; max-width: 36ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mo-status { font-size: 14px; }
+    .mo-leiste-rechts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin-left: auto; }
+    .mo-leiste-rechts .pp-btn--primary { padding: 9px 20px; }
+    .mo-arbeit { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 340px; }
+    .mo-meldung { position: fixed; bottom: 24px; right: 24px; z-index: 20; max-width: min(420px, calc(100vw - 48px)); }
+    .mo-meldung .pp-message { box-shadow: var(--pp-shadow-card); cursor: pointer; }
+
+    .mo-prozessfelder { display: flex; flex-direction: column; gap: 6px; }
+    .mo-prozessfelder h2 { font-size: 13px; letter-spacing: 1px; text-transform: uppercase; color: var(--pp-teal); margin-bottom: 6px; }
+    .mo-zaehler { font-size: 13px; text-align: right; }
+    .mo-loeschen { align-self: flex-start; margin-top: 22px; color: var(--pp-error); }
+    .mo-loeschen:hover { color: var(--pp-error); text-decoration: underline; }
+
+    @media (max-width: 1023px) {
+      .mo-arbeit { grid-template-columns: 1fr 290px; }
+    }
+    @media (max-width: 767px) {
+      body.mo-im-editor .pp-page { height: auto; }
+      .mo-arbeit { grid-template-columns: 1fr; grid-template-rows: 70vh auto; }
+      .mo-leiste-rechts { margin-left: 0; }
+    }
+  </style>
+</head>
+<body>
+<div class="pp-page">
+
+  <header class="pp-header">
+    <div class="pp-container pp-header__inner">
+      <a href="/" class="pp-wordmark">Prozess<span>Pilot</span></a>
+      <div class="pp-header__right">
+        <span class="pp-org" id="mandant-name"></span>
+        <a href="/" class="pp-btn pp-btn--text" id="link-uebersicht">Übersicht</a>
+        <button type="button" class="pp-btn pp-btn--text" id="btn-abmelden">Abmelden</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Ansicht Prozessregister -->
+  <div id="ansicht-register">
+    <section class="pp-band">
+      <div class="pp-container pp-band__inner">
+        <span class="pp-eyebrow">Modellierung</span>
+        <h1>Prozessregister</h1>
+        <p class="pp-band__lead">Ihre Prozesse an einem Ort. Ordner legen Sie selbst an, bis zu drei Ebenen tief.</p>
+      </div>
+    </section>
+    <main class="pp-main">
+      <div class="pp-container">
+        <div class="pp-card pp-card--plain mo-register-karte">
+          <div id="register"></div>
+        </div>
+      </div>
+    </main>
+    <footer class="pp-footer">
+      <div class="pp-container pp-footer__inner">
+        <img src="/stil/logo-wissen-und-werkzeug.png" alt="Wissen und Werkzeug">
+        <span>Testversion</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Ansicht Editor -->
+  <main class="mo-editor" id="ansicht-editor" hidden>
+    <div class="mo-leiste">
+      <a href="#" class="pp-btn pp-btn--text mo-zurueck" id="btn-register">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>Prozessregister
+      </a>
+      <h1 class="mo-titel" id="editor-titel"></h1>
+      <span class="mo-status" id="editor-status" role="status"></span>
+      <div class="mo-leiste-rechts">
+        <div id="modi"></div>
+        <button type="button" class="pp-btn pp-btn--text" id="btn-handbuch">Handbuch</button>
+        <button type="button" class="pp-btn pp-btn--text" id="btn-bpmn">.bpmn</button>
+        <button type="button" class="pp-btn pp-btn--text" id="btn-svg">SVG</button>
+        <button type="button" class="pp-btn pp-btn--primary" id="btn-speichern">Speichern</button>
+      </div>
+    </div>
+    <div class="mo-arbeit">
+      <div class="pp-af-flaeche" id="flaeche"></div>
+      <aside id="seitenfeld" aria-label="Seitenfeld"></aside>
+    </div>
+  </main>
+
+  <div class="mo-meldung"><div id="meldung" hidden></div></div>
+
+  <!-- Angaben zum Prozess; erscheinen im Seitenfeld, solange kein Schritt gewählt ist -->
+  <template id="vorlage-prozess">
+    <div class="mo-prozessfelder">
+      <h2>Prozess</h2>
+      <label class="pp-label" for="prozess-name">Name</label>
+      <input class="pp-field" type="text" id="prozess-name" maxlength="150" autocomplete="off" placeholder="z. B. Antrag auf Teilzeit bearbeiten">
+      <label class="pp-label" for="prozess-beschreibung">Kurzbeschreibung</label>
+      <textarea class="pp-field pp-af-textarea" id="prozess-beschreibung" rows="4" maxlength="300" placeholder="Worum geht es in diesem Prozess? Erscheint auf der Karte im Prozessregister."></textarea>
+      <span class="mo-zaehler" id="prozess-zaehler" aria-live="polite"></span>
+      <label class="pp-label" for="prozess-ordner">Ordner</label>
+      <select class="pp-field" id="prozess-ordner"></select>
+      <button type="button" class="pp-btn pp-btn--text mo-loeschen" id="btn-loeschen" hidden>Prozess löschen</button>
+    </div>
+  </template>
+</div>
+
+<script src="/portal.js"></script>
+<script src="/kern/modellierung/vendor/bpmn-js/bpmn-modeler.production.min.js"></script>
+<script src="/kern/modellierung/wissen.js"></script>
+<script src="/kern/modellierung/editor.js"></script>
+<script src="/kern/modellierung/arbeitsflaeche.js"></script>
+<script src="/kern/modellierung/register.js"></script>
+<script src="modellierung.js"></script>
+</body>
+</html>
