@@ -1,6 +1,6 @@
 # Styleguide ProzessPilot
 
-Stand: 25.11.2026 · Grundlage: CI Wissen & Werkzeug · Freigegebenes Muster: Portal-Startseite Entwurf C3
+Stand: 01.12.2026 · Grundlage: CI Wissen & Werkzeug · Freigegebenes Muster: Portal-Startseite Entwurf C3
 
 Dieser Styleguide gilt für alle Oberflächen des ProzessPilot (Portal und Module wie das Logbuch). Neue Seiten werden nach diesem Muster gebaut. Die Werte stehen als CSS-Variablen und fertige Klassen in `prozesspilot.css`. Eine fertige Beispielseite ist `referenz-portal-startseite.html`.
 
@@ -72,6 +72,15 @@ Formularseiten mit einer Karte nutzen `.pp-container--narrow` (720 px) für Band
 
 **Navigation zwischen Arbeitsseiten** (`.pp-nav`, Ergänzung vom 25.11.2026 für die Verwaltung)
 Textbuttons nebeneinander rechts in der Kopfzeile, ohne Beschriftung davor. Die aktive Seite trägt `aria-current="page"` und ist unterstrichen (2 px Türkis, Schrift Navy).
+
+**Arbeitsseite in voller Breite** (Ergänzung vom 01.12.2026 für das Modul Modellierung, Baustein `kern/modellierung/arbeitsflaeche.css`)
+Der Editor füllt die Seite unter der Kopfzeile ohne Band und Fußzeile. Oben eine Leiste: links Textbutton zurück (Pfeil und Ziel, z. B. „Prozessregister“), Titel in Navy, Status klein; rechts Umschalter der Palette (verbundene Knöpfe, aktiver in Türkis), Textbuttons, ganz rechts der Primärbutton „Speichern“. Rechts ein Seitenfeld (340 px) mit Formularfeldern; Abschnittstitel als kleiner Kicker. Rückmeldungen unten rechts als `.pp-message`, verschwinden von selbst und per Klick.
+
+**Prozessregister** (Ergänzung vom 01.12.2026)
+In einer `.pp-card--plain` zwei Spalten: links ein Baum (Linien-Icons Ordner, Pfeil zum Aufklappen, gewählter Eintrag auf Türkis hell, per Tastatur bedienbar), darunter Textbuttons für Ordner; rechts Überschrift, Suche, Primärbutton und das Kartenraster. Mobil untereinander.
+
+**Prozesskarte** (Ergänzung vom 01.12.2026)
+Kleiner als die Werkzeugkarte: feste Höhe 148 px, Rand oben 3 px Türkis, Schatten wie `.pp-card`. Nur Name (Montserrat, höchstens zwei Zeilen) und Kurzbeschreibung (14 px, höchstens drei Zeilen, dann „…“). Die ganze Karte ist ein Link. Raster mit `minmax(220px, 1fr)`, Abstand 18 px.
 
 ## 6. Bewegung und Zustände
 

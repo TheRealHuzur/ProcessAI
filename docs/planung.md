@@ -187,6 +187,12 @@ Am Prozess bzw. am Prozessschritt hängen:
 - Erzeugt wird aus dem aktuellen Stand im Editor, auch ungespeichert; die Version steht nur auf dem Deckblatt, wenn der Stand gespeichert ist.
 - Offen: Gehören Ereignisse oder Entscheidungen (Gateways) mit Beschreibung ins Handbuch? Soll eine Prozessübersicht (Diagramm) hinein? Teilprozesse mit eigenen Schwimmbahnen im Inneren werden vorerst unter der Bahn des Teilprozesses geführt.
 
+### Prozessregister und Modul Modellierung im Portal (gebaut 01.12.2026)
+
+- Prozessregister je Kunde statt „Meine Prozesse“: links frei benannte Ordner, höchstens drei Ebenen, die App gibt keine Bedeutung vor; rechts kleine Karten nur mit Name und Kurzbeschreibung. Keine Organisationseinheit auf der Karte (Prozessdenken).
+- Handbuch im Modul entsteht aus dem gespeicherten Stand, nicht aus dem Editor; so passt die Version auf dem Deckblatt immer.
+- Ideen für später: Versionsliste mit Wiederherstellen (Versionen liegen schon in `mo_versionen`); Einlesen von ADONIS- und PICTURE-Dateien ins Register; Ordner im Baum verschieben, Prozesse per Ziehen auf einen Ordner; Atelier auf den Baustein umstellen („Meine Prozesse“ wird Prozessregister, Arbeitsbereiche gehen darin auf?); Gesamthandbuch für einen Ordner; Anzahl Prozesse je Ordner im Baum.
+
 ## KI-Anbindung
 
 - Zunächst Anbindung über OpenRouter, um verschiedene KI-Modelle testen zu können
