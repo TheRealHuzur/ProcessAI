@@ -1,5 +1,5 @@
 # Kundenportal: eigener Container ohne KI. Enthält nur Kontokern, Portal, Module und den
-# gemeinsamen Handbuch-Kern; der KI-Code des ProzessPiloten (server/) ist nicht im Image.
+# gemeinsamen Kern (Handbuch, Modellierung); der KI-Code des ProzessPiloten (server/) ist nicht im Image.
 FROM node:22-alpine
 
 ENV NODE_ENV=production \
@@ -14,7 +14,6 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY kern ./kern
 COPY konten ./konten
 COPY portal ./portal
-COPY public/wissen.js ./public/wissen.js
 
 RUN mkdir -p /data && chown -R node:node /data /app
 USER node

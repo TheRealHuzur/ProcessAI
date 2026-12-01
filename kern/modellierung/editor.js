@@ -480,7 +480,7 @@
     return new BpmnJS({
       container,
       additionalModules: getModulesForMode(mode),
-      // ProzessPilot: weitere Angaben am Schritt (public/wissen.js)
+      // ProzessPilot: weitere Angaben am Schritt (kern/modellierung/wissen.js)
       moddleExtensions: window.PPWissen ? { pp: window.PPWissen.descriptor } : {}
     });
   }

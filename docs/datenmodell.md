@@ -48,7 +48,7 @@ Jeder Prozess gehört zu genau einem Arbeitsbereich. Die Migration legt „Allge
 
 ### Weitere Angaben am Schritt (im BPMN-XML)
 
-Namensraum `pp` = `https://prozesspilot.wissen-und-werkzeug.de/schema/wissen`, Beschreibung in `public/wissen.js` (gilt für Editor und Server).
+Namensraum `pp` = `https://prozesspilot.wissen-und-werkzeug.de/schema/wissen`, Beschreibung in `kern/modellierung/wissen.js` (gilt für Editor und Server).
 
 ```xml
 <bpmn:task id="Task_RechnungPruefen" name="Rechnung prüfen">

@@ -1,7 +1,7 @@
 // Handbuch, Stufe 2: Gliederung als PDF (Deckblatt, Inhaltsverzeichnis, Kapitel).
 // Gemeinsamer Kern für ProzessPilot und Kundenportal, ohne Datenbank, Anmeldung oder KI.
 import pdfmake from "pdfmake";
-import "../../public/wissen.js";
+import "../modellierung/wissen.js";
 import { einzeilig, leseHandbuch } from "./lesen.js";
 
 const PPWissen = globalThis.PPWissen;

@@ -26,6 +26,8 @@ export function erstelleApp({ db, llm, sprache = verschrifte } = {}) {
   });
 
   app.get("/api/health", (req, res) => res.json({ ok: true }));
+  // Gemeinsamer Baustein Modellierung (Editor, bpmn-js, Wissen), nur Code, keine Daten
+  app.use("/kern/modellierung", express.static(path.join(ROOT_DIR, "kern", "modellierung"), { maxAge: "1h", fallthrough: false }));
 
   app.get("/api/sitzung", (req, res) => {
     const konto = config.appPassword ? angemeldetesKonto(req) : null;

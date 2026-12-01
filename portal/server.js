@@ -11,6 +11,8 @@ import { portalAuswertung } from "./auswertung.js";
 const OBERFLAECHE = path.join(ROOT_DIR, "portal", "oberflaeche");
 // Gemeinsame Stilvorlage (Styleguide, Schriften, Logo, Icons), auch ohne Anmeldung für die Anmeldeseite
 const STIL = path.join(ROOT_DIR, "kern", "stil");
+// Gemeinsamer Baustein Modellierung (Editor, bpmn-js, Wissen, Prozessregister), nur Code, keine Daten
+const MODELLIERUNG = path.join(ROOT_DIR, "kern", "modellierung");
 const warte = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Ein Besuch je Mandant höchstens alle 30 Minuten im Protokoll (die Sitzung hält 30 Tage, Anmelden allein zeigt die Nutzung nicht)
 const BESUCH_PAUSE_MS = 30 * 60 * 1000;
@@ -59,6 +61,7 @@ export function erstellePortal({ db, config, module = MODULE }) {
 
   app.get("/api/health", (req, res) => res.json({ ok: true }));
   app.use("/stil", express.static(STIL, { maxAge: "1h", fallthrough: false }));
+  app.use("/kern/modellierung", express.static(MODELLIERUNG, { maxAge: "1h", fallthrough: false }));
 
   // ---------- Mandanten ----------
   const json = express.json({ limit: "100kb" });

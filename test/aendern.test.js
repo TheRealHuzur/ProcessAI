@@ -19,7 +19,7 @@ const beschaffung = lade("fixtures", "beschaffung.json");
 const umgebung = {};
 vm.createContext(umgebung);
 for (const datei of ["wissen.js", "modell-lesen.js"]) {
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "public", datei), "utf8"), umgebung);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "kern", "modellierung", datei), "utf8"), umgebung);
 }
 // Ergebnis über JSON in diesen Kontext holen (Arrays aus dem vm-Kontext sind sonst ein anderer Realm)
 const lesen = (definitions) => JSON.parse(JSON.stringify(umgebung.PPModellLesen.lesen(definitions)));

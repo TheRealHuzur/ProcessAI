@@ -2,7 +2,7 @@
 // Für die Auswertung im Hintergrund (welche Elemente, Erweiterungen und Herstellerfelder kommen vor,
 // die der Einleser noch ignoriert). Ohne Datenbank und Anmeldung, wie der übrige Kern.
 import BpmnModdle from "bpmn-moddle";
-import "../../public/wissen.js";
+import "../modellierung/wissen.js";
 import { pictureFelder } from "./picture.js";
 
 const PPWissen = globalThis.PPWissen;

@@ -5,7 +5,7 @@
 // Gemeinsamer Kern für ProzessPilot und Kundenportal: Daten rein, Daten raus,
 // ohne Datenbank, Anmeldung, Einstellungen oder KI.
 import BpmnModdle from "bpmn-moddle";
-import "../../public/wissen.js";
+import "../modellierung/wissen.js";
 import { pictureTeilprozesse, pictureBeschreibung, pictureAufrufZiel, pictureHatUnterdiagramm, prozesseDerDiagramme } from "./picture.js";
 
 const PPWissen = globalThis.PPWissen;
