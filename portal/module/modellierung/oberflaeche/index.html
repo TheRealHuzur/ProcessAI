@@ -20,10 +20,13 @@
     .mo-register-seite > .pp-reg { flex: 1; min-height: 0; }
     .mo-register-seite .pp-reg-spalte { padding: 28px 24px 40px; }
 
-    .mo-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-    .mo-leiste { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; padding: 12px 24px; border-bottom: 1px solid var(--pp-border); background: var(--pp-white); }
-    .mo-titel { flex: 1 1 240px; font-size: 20px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .mo-leiste-rechts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin-left: auto; }
+    /* Editor wie im Atelier: heller Grund, Fläche und Seitenfeld als Karten mit runden Ecken */
+    .mo-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 12px 16px 16px; background: var(--pp-teal-soft); }
+    /* Leiste: links Modi, mittig der Name, rechts Export, Handbuch, Speichern */
+    .mo-leiste { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr); align-items: center; gap: 10px 24px; }
+    .mo-leiste > #modi { justify-self: start; }
+    .mo-titel { font-size: 20px; min-width: 0; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mo-leiste-rechts { justify-self: end; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; }
 
     /* Menü Export: Textbutton mit kleiner Liste darunter */
     .mo-menue { position: relative; }
@@ -40,7 +43,7 @@
     }
     .mo-menue-liste button:hover, .mo-menue-liste button:focus-visible { background: var(--pp-teal-soft); color: var(--pp-navy); outline: none; }
     .mo-leiste-rechts .pp-btn--primary { padding: 9px 20px; }
-    .mo-arbeit { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 340px; }
+    .mo-arbeit { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 340px; gap: 16px; }
     .mo-meldung { position: fixed; bottom: 24px; right: 24px; z-index: 20; max-width: min(420px, calc(100vw - 48px)); }
     .mo-meldung .pp-message { box-shadow: var(--pp-shadow-card); cursor: pointer; }
 
@@ -52,11 +55,13 @@
 
     @media (max-width: 1023px) {
       .mo-arbeit { grid-template-columns: 1fr 290px; }
+      /* Name in eigener Zeile oben, darunter Modi links und Knöpfe rechts */
+      .mo-leiste { display: flex; flex-wrap: wrap; justify-content: space-between; }
+      .mo-titel { order: -1; flex-basis: 100%; }
     }
     @media (max-width: 767px) {
       body.mo-im-editor .pp-page { height: auto; }
       .mo-arbeit { grid-template-columns: 1fr; grid-template-rows: 70vh auto; }
-      .mo-leiste-rechts { margin-left: 0; }
       .mo-menue-liste { right: auto; left: 0; }
     }
   </style>
@@ -94,6 +99,7 @@
   <!-- Ansicht Editor -->
   <main class="mo-editor" id="ansicht-editor" hidden>
     <div class="mo-leiste">
+      <div id="modi"></div>
       <h1 class="mo-titel" id="editor-titel"></h1>
       <div class="mo-leiste-rechts">
         <div class="mo-menue" id="menue-export">
@@ -110,10 +116,7 @@
       </div>
     </div>
     <div class="mo-arbeit">
-      <div class="pp-af-rahmen">
-        <div id="modi"></div>
-        <div class="pp-af-flaeche" id="flaeche"></div>
-      </div>
+      <div class="pp-af-flaeche" id="flaeche"></div>
       <aside id="seitenfeld" aria-label="Seitenfeld"></aside>
     </div>
   </main>

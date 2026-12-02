@@ -7,8 +7,7 @@
 //     seitenfeld,         Element für das Seitenfeld (wird hier gefüllt)
 //     prozessInhalt,      optional: Element mit den Angaben zum Prozess (Name, Beschreibung, Ordner der App);
 //                         erscheint im Seitenfeld, solange kein Element gewählt ist
-//     modusLeiste,        optional: Element für die Knöpfe Easy, Basis, Vollständig; steht es mit der Fläche
-//                         in einem .pp-af-rahmen, erscheint es links oben über der Palette
+//     modusLeiste,        optional: Element für die Knöpfe Easy, Basis, Vollständig
 //     entwurfSchluessel,  optional: Schlüssel im Browser-Speicher für die laufende Sicherung
 //     entwurfKontext,     optional: () => Objekt, das mit der Sicherung abgelegt wird (z. B. { prozessId })
 //     beiAenderung,       optional: (dirty) => …
@@ -308,11 +307,10 @@
       const ergebnis = await zustand.modeler.importXML(inhalt);
       const canvas = zustand.modeler.get("canvas");
       canvas.zoom("fit-viewport", "auto");
-      // Platz für die Palette links lassen, oben zusätzlich für den Umschalter der Modi
+      // Platz für die Palette links lassen
       const vb = canvas.viewbox();
       const rand = 150 / vb.scale;
-      const oben = (modusLeiste ? 60 : 20) / vb.scale;
-      canvas.viewbox({ x: vb.x - rand, y: vb.y - oben, width: vb.width + rand, height: vb.height + oben + 20 / vb.scale });
+      canvas.viewbox({ x: vb.x - rand, y: vb.y - 20 / vb.scale, width: vb.width + rand, height: vb.height + 40 / vb.scale });
       if (ergebnis.warnings && ergebnis.warnings.length) console.warn("Import-Warnungen", ergebnis.warnings);
       return ergebnis;
     }
