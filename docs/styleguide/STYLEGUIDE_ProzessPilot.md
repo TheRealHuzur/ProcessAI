@@ -73,11 +73,11 @@ Formularseiten mit einer Karte nutzen `.pp-container--narrow` (720 px) für Band
 **Navigation zwischen Arbeitsseiten** (`.pp-nav`, Ergänzung vom 25.11.2026 für die Verwaltung)
 Textbuttons nebeneinander rechts in der Kopfzeile, ohne Beschriftung davor. Die aktive Seite trägt `aria-current="page"` und ist unterstrichen (2 px Türkis, Schrift Navy).
 
-**Arbeitsseite in voller Breite** (Ergänzung vom 01.12.2026 für das Modul Modellierung, Baustein `kern/modellierung/arbeitsflaeche.css`)
-Der Editor füllt die Seite unter der Kopfzeile ohne Band und Fußzeile. Oben eine Leiste: links Textbutton zurück (Pfeil und Ziel, z. B. „Prozessregister“), Titel in Navy, Status klein; rechts Umschalter der Palette (verbundene Knöpfe, aktiver in Türkis), Textbuttons, ganz rechts der Primärbutton „Speichern“. Rechts ein Seitenfeld (340 px) mit Formularfeldern; Abschnittstitel als kleiner Kicker. Rückmeldungen unten rechts als `.pp-message`, verschwinden von selbst und per Klick.
+**Arbeitsseite in voller Breite** (Ergänzung vom 01.12.2026 für das Modul Modellierung, Baustein `kern/modellierung/arbeitsflaeche.css`; überarbeitet 02.12.2026 nach Patrick)
+Kopfzeile und Inhalt über die volle Breite (`.pp-container--voll`): Wortmarke ganz links, rechts Organisation, Navigation (`.pp-nav`, z. B. „Prozessregister“ und „Übersicht“) und „Abmelden“ ganz rechts. Der Editor füllt die Seite unter der Kopfzeile ohne Band und Fußzeile. Oben eine Leiste: links nur der Name in Navy; rechts Textbutton „Export“ mit kleinem Menü (Liste mit Rahmen und Schatten, per Tastatur bedienbar, Escape schließt), „Handbuch“, ganz rechts der Primärbutton „Speichern“. Der Umschalter der Palette (verbundene Knöpfe, aktiver in Türkis) steht links oben auf der Fläche über der Palette (`.pp-af-rahmen`). Rechts ein Seitenfeld (340 px) mit Formularfeldern; Abschnittstitel als kleiner Kicker. Rückmeldungen unten rechts als `.pp-message`, verschwinden von selbst und per Klick.
 
-**Prozessregister** (Ergänzung vom 01.12.2026)
-In einer `.pp-card--plain` zwei Spalten: links ein Baum (Linien-Icons Ordner, Pfeil zum Aufklappen, gewählter Eintrag auf Türkis hell, per Tastatur bedienbar), darunter Textbuttons für Ordner; rechts Überschrift, Suche, Primärbutton und das Kartenraster. Mobil untereinander.
+**Prozessregister** (Ergänzung vom 01.12.2026; seit 02.12.2026 ganze Seite)
+Ganze Seite unter der Kopfzeile in voller Breite, ohne Band und Karte, Fußzeile darunter. Zwei Spalten: links ein Baum (Linien-Icons Ordner, Pfeil zum Aufklappen, gewählter Eintrag auf Türkis hell, per Tastatur bedienbar), darunter Textbuttons für Ordner; rechts Überschrift, Suche, Primärbutton und das Kartenraster. Mobil untereinander.
 
 **Prozesskarte** (Ergänzung vom 01.12.2026)
 Kleiner als die Werkzeugkarte: feste Höhe 148 px, Rand oben 3 px Türkis, Schatten wie `.pp-card`. Nur Name (Montserrat, höchstens zwei Zeilen) und Kurzbeschreibung (14 px, höchstens drei Zeilen, dann „…“). Die ganze Karte ist ein Link. Raster mit `minmax(220px, 1fr)`, Abstand 18 px.

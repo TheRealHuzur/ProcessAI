@@ -161,6 +161,8 @@ a:hover { color: var(--pp-teal-hover); }
 /* ---------- 10. Arbeitsseiten: Logbuch, Verwaltung (Ergänzung 25.11.2026) ---------- */
 /* Schmaler Inhalt (Formularseiten): Band und Karte stehen gemeinsam mittig */
 .pp-container--narrow { max-width: 720px; }
+/* Volle Breite (Modul Modellierung): Kopfzeile und Inhalt gehen bis an den Rand, Wortmarke ganz links */
+.pp-container--voll { max-width: none; }
 /* Fläche für Formulare und Tabellen: Karte ohne Mindesthöhe und ohne Hover */
 .pp-card--plain { min-height: 0; }
 .pp-card--plain:hover { box-shadow: var(--pp-shadow-card); }

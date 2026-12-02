@@ -13,14 +13,32 @@
   <link rel="stylesheet" href="/kern/modellierung/arbeitsflaeche.css">
   <style>
     body.mo-im-editor .pp-page { height: 100vh; min-height: 0; }
-    .mo-register-karte { padding: 0; overflow: hidden; }
+
+    /* Prozessregister als ganze Seite unter der Kopfzeile */
+    .mo-register { flex: 1; display: flex; flex-direction: column; }
+    .mo-register-seite { flex: 1; display: flex; background: var(--pp-white); }
+    .mo-register-seite > .pp-reg { flex: 1; min-height: 0; }
+    .mo-register-seite .pp-reg-spalte { padding: 28px 24px 40px; }
 
     .mo-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
     .mo-leiste { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; padding: 12px 24px; border-bottom: 1px solid var(--pp-border); background: var(--pp-white); }
-    .mo-zurueck svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-    .mo-titel { font-size: 20px; min-width: 0; max-width: 36ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .mo-status { font-size: 14px; }
+    .mo-titel { flex: 1 1 240px; font-size: 20px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .mo-leiste-rechts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin-left: auto; }
+
+    /* Menü Export: Textbutton mit kleiner Liste darunter */
+    .mo-menue { position: relative; }
+    .mo-menue-knopf svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--pp-transition); }
+    .mo-menue-knopf[aria-expanded="true"] svg { transform: rotate(180deg); }
+    .mo-menue-liste {
+      position: absolute; top: calc(100% + 8px); right: 0; z-index: 30; min-width: 220px; padding: 6px;
+      display: flex; flex-direction: column; background: var(--pp-white);
+      border: 1px solid var(--pp-border); border-radius: var(--pp-radius); box-shadow: var(--pp-shadow-card);
+    }
+    .mo-menue-liste button {
+      padding: 9px 12px; border: 0; border-radius: var(--pp-radius-sm); background: transparent; text-align: left; cursor: pointer;
+      font: inherit; font-size: 15px; color: var(--pp-text); transition: background var(--pp-transition), color var(--pp-transition);
+    }
+    .mo-menue-liste button:hover, .mo-menue-liste button:focus-visible { background: var(--pp-teal-soft); color: var(--pp-navy); outline: none; }
     .mo-leiste-rechts .pp-btn--primary { padding: 9px 20px; }
     .mo-arbeit { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 340px; }
     .mo-meldung { position: fixed; bottom: 24px; right: 24px; z-index: 20; max-width: min(420px, calc(100vw - 48px)); }
@@ -39,6 +57,7 @@
       body.mo-im-editor .pp-page { height: auto; }
       .mo-arbeit { grid-template-columns: 1fr; grid-template-rows: 70vh auto; }
       .mo-leiste-rechts { margin-left: 0; }
+      .mo-menue-liste { right: auto; left: 0; }
     }
   </style>
 </head>
@@ -46,34 +65,26 @@
 <div class="pp-page">
 
   <header class="pp-header">
-    <div class="pp-container pp-header__inner">
+    <div class="pp-container pp-container--voll pp-header__inner">
       <a href="/" class="pp-wordmark">Prozess<span>Pilot</span></a>
       <div class="pp-header__right">
         <span class="pp-org" id="mandant-name"></span>
-        <a href="/" class="pp-btn pp-btn--text" id="link-uebersicht">Übersicht</a>
+        <nav class="pp-nav" aria-label="Modellierung">
+          <a href="#" class="pp-btn pp-btn--text" id="link-register">Prozessregister</a>
+          <a href="/" class="pp-btn pp-btn--text" id="link-uebersicht">Übersicht</a>
+        </nav>
         <button type="button" class="pp-btn pp-btn--text" id="btn-abmelden">Abmelden</button>
       </div>
     </div>
   </header>
 
   <!-- Ansicht Prozessregister -->
-  <div id="ansicht-register">
-    <section class="pp-band">
-      <div class="pp-container pp-band__inner">
-        <span class="pp-eyebrow">Modellierung</span>
-        <h1>Prozessregister</h1>
-        <p class="pp-band__lead">Ihre Prozesse an einem Ort. Ordner legen Sie selbst an, bis zu drei Ebenen tief.</p>
-      </div>
-    </section>
-    <main class="pp-main">
-      <div class="pp-container">
-        <div class="pp-card pp-card--plain mo-register-karte">
-          <div id="register"></div>
-        </div>
-      </div>
+  <div class="mo-register" id="ansicht-register">
+    <main class="mo-register-seite">
+      <div id="register"></div>
     </main>
     <footer class="pp-footer">
-      <div class="pp-container pp-footer__inner">
+      <div class="pp-container pp-container--voll pp-footer__inner">
         <img src="/stil/logo-wissen-und-werkzeug.png" alt="Wissen und Werkzeug">
         <span>Testversion</span>
       </div>
@@ -83,21 +94,26 @@
   <!-- Ansicht Editor -->
   <main class="mo-editor" id="ansicht-editor" hidden>
     <div class="mo-leiste">
-      <a href="#" class="pp-btn pp-btn--text mo-zurueck" id="btn-register">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>Prozessregister
-      </a>
       <h1 class="mo-titel" id="editor-titel"></h1>
-      <span class="mo-status" id="editor-status" role="status"></span>
       <div class="mo-leiste-rechts">
-        <div id="modi"></div>
+        <div class="mo-menue" id="menue-export">
+          <button type="button" class="pp-btn pp-btn--text mo-menue-knopf" id="btn-export" aria-haspopup="menu" aria-expanded="false" aria-controls="export-liste">
+            Export<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
+          </button>
+          <div class="mo-menue-liste" id="export-liste" role="menu" aria-labelledby="btn-export" hidden>
+            <button type="button" role="menuitem" id="btn-bpmn">BPMN-Datei (.bpmn)</button>
+            <button type="button" role="menuitem" id="btn-svg">Bild (SVG)</button>
+          </div>
+        </div>
         <button type="button" class="pp-btn pp-btn--text" id="btn-handbuch">Handbuch</button>
-        <button type="button" class="pp-btn pp-btn--text" id="btn-bpmn">.bpmn</button>
-        <button type="button" class="pp-btn pp-btn--text" id="btn-svg">SVG</button>
         <button type="button" class="pp-btn pp-btn--primary" id="btn-speichern">Speichern</button>
       </div>
     </div>
     <div class="mo-arbeit">
-      <div class="pp-af-flaeche" id="flaeche"></div>
+      <div class="pp-af-rahmen">
+        <div id="modi"></div>
+        <div class="pp-af-flaeche" id="flaeche"></div>
+      </div>
       <aside id="seitenfeld" aria-label="Seitenfeld"></aside>
     </div>
   </main>

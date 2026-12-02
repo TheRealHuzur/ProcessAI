@@ -17,7 +17,7 @@
     loeschen: vorlage.getElementById("btn-loeschen")
   };
 
-  const zustand = { prozessId: null, version: 0, ansicht: null, hash: "", hashIgnorieren: false };
+  const zustand = { prozessId: null, ansicht: null, hash: "", hashIgnorieren: false };
 
   // ---------- Meldungen ----------
   let meldungTimer = null;
@@ -40,7 +40,6 @@
     modusLeiste: $("modi"),
     entwurfSchluessel: "pp.portal.modellierung.entwurf",
     entwurfKontext: () => ({ prozessId: zustand.prozessId, name: feld.name.value, beschreibung: feld.beschreibung.value, ordnerId: feld.ordner.value || null }),
-    beiAenderung: zeigeStatus,
     meldung
   });
 
@@ -54,10 +53,6 @@
     },
     beiAbgemeldet: zurAnmeldung
   });
-
-  function zeigeStatus(dirty) {
-    $("editor-status").textContent = dirty ? "Ungespeicherte Änderungen" : (zustand.prozessId ? `Gespeichert, Version ${zustand.version}` : "");
-  }
 
   function zeigeTitel() {
     $("editor-titel").textContent = feld.name.value.trim() || "Neuer Prozess";
@@ -97,6 +92,10 @@
     $("ansicht-register").hidden = ansicht !== "register";
     $("ansicht-editor").hidden = ansicht !== "editor";
     document.body.classList.toggle("mo-im-editor", ansicht === "editor");
+    // In der Kopfzeile ist „Prozessregister“ unterstrichen, solange es die aktuelle Seite ist
+    if (ansicht === "register") $("link-register").setAttribute("aria-current", "page");
+    else $("link-register").removeAttribute("aria-current");
+    schliesseExport();
     if (ansicht === "register") document.title = "Prozessregister · Modellierung · ProzessPilot";
   }
 
@@ -127,7 +126,6 @@
       if (prozessId) prozess = (await api(`${API}/prozesse/${encodeURIComponent(prozessId)}`)).prozess;
       zeigeAnsicht("editor");
       zustand.prozessId = prozess.id;
-      zustand.version = prozess.version;
       const entwurf = entwurfAnbieten(prozess.id);
       const quelle = entwurf || prozess;
       feld.name.value = quelle.name || "";
@@ -188,10 +186,53 @@
     folgeAdresse();
   });
 
-  $("btn-register").addEventListener("click", (event) => {
+  $("link-register").addEventListener("click", (event) => {
     event.preventDefault();
     // Der Wechsel der Adresse löst hashchange aus; dort wird bei ungespeicherten Änderungen gefragt
-    location.hash = "";
+    if (zustand.ansicht !== "register") location.hash = "";
+  });
+
+  // ---------- Menü Export ----------
+  const exportKnopf = $("btn-export");
+  const exportListe = $("export-liste");
+  const exportEintraege = () => [...exportListe.querySelectorAll('[role="menuitem"]')];
+
+  function oeffneExport() {
+    exportListe.hidden = false;
+    exportKnopf.setAttribute("aria-expanded", "true");
+    exportEintraege()[0].focus();
+  }
+
+  function schliesseExport(fokusZurueck = false) {
+    if (exportListe.hidden) return;
+    exportListe.hidden = true;
+    exportKnopf.setAttribute("aria-expanded", "false");
+    if (fokusZurueck) exportKnopf.focus();
+  }
+
+  exportKnopf.addEventListener("click", () => (exportListe.hidden ? oeffneExport() : schliesseExport()));
+  exportKnopf.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      oeffneExport();
+    }
+  });
+  exportListe.addEventListener("keydown", (event) => {
+    const eintraege = exportEintraege();
+    const i = eintraege.indexOf(document.activeElement);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      schliesseExport(true);
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const schritt = event.key === "ArrowDown" ? 1 : -1;
+      eintraege[(i + schritt + eintraege.length) % eintraege.length].focus();
+    } else if (event.key === "Tab") {
+      schliesseExport();
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!$("menue-export").contains(event.target)) schliesseExport();
   });
 
   // ---------- Speichern, Handbuch, Export, Löschen ----------
@@ -211,7 +252,6 @@
       });
       const warNeu = !zustand.prozessId;
       zustand.prozessId = prozess.id;
-      zustand.version = prozess.version;
       feld.loeschen.hidden = false;
       af.gespeichert();
       if (warNeu) {
@@ -265,8 +305,14 @@
 
   $("btn-speichern").addEventListener("click", speichern);
   $("btn-handbuch").addEventListener("click", handbuch);
-  $("btn-bpmn").addEventListener("click", () => af.exportBpmn(feld.name.value).catch(() => meldung("Export fehlgeschlagen.")));
-  $("btn-svg").addEventListener("click", () => af.exportSvg(feld.name.value).catch(() => meldung("Export fehlgeschlagen.")));
+  $("btn-bpmn").addEventListener("click", () => {
+    schliesseExport(true);
+    af.exportBpmn(feld.name.value).catch(() => meldung("Export fehlgeschlagen."));
+  });
+  $("btn-svg").addEventListener("click", () => {
+    schliesseExport(true);
+    af.exportSvg(feld.name.value).catch(() => meldung("Export fehlgeschlagen."));
+  });
   feld.loeschen.addEventListener("click", loeschen);
 
   document.addEventListener("keydown", (event) => {
