@@ -52,8 +52,27 @@ export const MIGRATIONEN = [
    INSERT INTO arbeitsbereiche (id, name, erstellt) VALUES ('allgemein', 'Allgemein', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
    ALTER TABLE prozesse ADD COLUMN arbeitsbereich_id TEXT REFERENCES arbeitsbereiche(id);
    UPDATE prozesse SET arbeitsbereich_id = 'allgemein';
-   CREATE INDEX idx_prozesse_bereich ON prozesse(arbeitsbereich_id, geaendert DESC);`
+   CREATE INDEX idx_prozesse_bereich ON prozesse(arbeitsbereich_id, geaendert DESC);`,
+  // Prozessregister: Ordner je Arbeitsbereich (höchstens MAX_ORDNER_TIEFE Ebenen) und Kurzbeschreibung für die Karte.
+  // ordner_id NULL = oberste Ebene des Registers.
+  `CREATE TABLE ordner (
+     id TEXT PRIMARY KEY,
+     arbeitsbereich_id TEXT NOT NULL REFERENCES arbeitsbereiche(id),
+     eltern_id TEXT REFERENCES ordner(id),
+     name TEXT NOT NULL,
+     erstellt TEXT NOT NULL,
+     geaendert TEXT NOT NULL
+   );
+   CREATE UNIQUE INDEX idx_ordner_name ON ordner(arbeitsbereich_id, IFNULL(eltern_id, ''), name COLLATE NOCASE);
+   ALTER TABLE prozesse ADD COLUMN ordner_id TEXT REFERENCES ordner(id);
+   ALTER TABLE prozesse ADD COLUMN beschreibung TEXT NOT NULL DEFAULT '';
+   CREATE INDEX idx_prozesse_ordner ON prozesse(ordner_id);`
 ];
+
+// Prozessregister: Ordnerebenen, Länge von Ordnernamen und Kurzbeschreibung (wie im Portal-Modul Modellierung)
+export const MAX_ORDNER_TIEFE = 3;
+export const MAX_ORDNER_NAME = 80;
+export const MAX_KURZBESCHREIBUNG = 300;
 
 // Arbeitsbereich für neue Prozesse ohne Angabe
 export const STANDARD_BEREICH = "allgemein";
@@ -79,6 +98,14 @@ export function oeffneDatenbank(dataDir) {
   return createRepository(db);
 }
 
+// Fehler im Prozessregister mit HTTP-Status für die Antwort
+export class OrdnerFehler extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
 function jetzt() {
   return new Date().toISOString();
 }
@@ -86,13 +113,15 @@ function jetzt() {
 function createRepository(db) {
   const stmts = {
     liste: db.prepare(`
-      SELECT p.id, p.name, p.erstellt, p.geaendert, p.arbeitsbereich_id, a.name AS arbeitsbereich,
+      SELECT p.id, p.name, p.beschreibung, p.erstellt, p.geaendert, p.arbeitsbereich_id, a.name AS arbeitsbereich,
+             p.ordner_id, o.name AS ordner,
              (SELECT MAX(version) FROM prozess_versionen v WHERE v.prozess_id = p.id) AS version
-      FROM prozesse p LEFT JOIN arbeitsbereiche a ON a.id = p.arbeitsbereich_id ORDER BY p.geaendert DESC`),
+      FROM prozesse p LEFT JOIN arbeitsbereiche a ON a.id = p.arbeitsbereich_id LEFT JOIN ordner o ON o.id = p.ordner_id ORDER BY p.geaendert DESC`),
     listeBereich: db.prepare(`
-      SELECT p.id, p.name, p.erstellt, p.geaendert, p.arbeitsbereich_id, a.name AS arbeitsbereich,
+      SELECT p.id, p.name, p.beschreibung, p.erstellt, p.geaendert, p.arbeitsbereich_id, a.name AS arbeitsbereich,
+             p.ordner_id, o.name AS ordner,
              (SELECT MAX(version) FROM prozess_versionen v WHERE v.prozess_id = p.id) AS version
-      FROM prozesse p LEFT JOIN arbeitsbereiche a ON a.id = p.arbeitsbereich_id
+      FROM prozesse p LEFT JOIN arbeitsbereiche a ON a.id = p.arbeitsbereich_id LEFT JOIN ordner o ON o.id = p.ordner_id
       WHERE p.arbeitsbereich_id = ? ORDER BY p.geaendert DESC`),
     bereiche: db.prepare(`
       SELECT a.id, a.name, a.erstellt, (SELECT COUNT(*) FROM prozesse p WHERE p.arbeitsbereich_id = a.id) AS prozesse
@@ -101,13 +130,28 @@ function createRepository(db) {
     bereichNachName: db.prepare("SELECT * FROM arbeitsbereiche WHERE name = ?"),
     neuerBereich: db.prepare("INSERT INTO arbeitsbereiche (id, name, erstellt) VALUES (?, ?, ?)"),
     bereichUmbenennen: db.prepare("UPDATE arbeitsbereiche SET name = ? WHERE id = ?"),
-    prozessVerschieben: db.prepare("UPDATE prozesse SET arbeitsbereich_id = ? WHERE id = ?"),
+    // Im neuen Bereich gibt es den alten Ordner nicht: der Prozess landet dort auf der obersten Ebene
+    prozessVerschieben: db.prepare("UPDATE prozesse SET arbeitsbereich_id = ?, ordner_id = NULL WHERE id = ?"),
+    ordnerBereich: db.prepare("SELECT id, eltern_id AS elternId, name FROM ordner WHERE arbeitsbereich_id = ? ORDER BY name COLLATE NOCASE"),
+    prozesseRegister: db.prepare(`
+      SELECT id, name, beschreibung, ordner_id AS ordnerId, geaendert FROM prozesse
+      WHERE arbeitsbereich_id = ? ORDER BY name COLLATE NOCASE`),
+    einOrdner: db.prepare("SELECT * FROM ordner WHERE id = ?"),
+    ordnerNameVergeben: db.prepare(`
+      SELECT id FROM ordner WHERE arbeitsbereich_id = ? AND IFNULL(eltern_id, '') = ? AND name = ? COLLATE NOCASE AND id <> ?`),
+    neuerOrdner: db.prepare("INSERT INTO ordner (id, arbeitsbereich_id, eltern_id, name, erstellt, geaendert) VALUES (?, ?, ?, ?, ?, ?)"),
+    ordnerUmbenennen: db.prepare("UPDATE ordner SET name = ?, geaendert = ? WHERE id = ?"),
+    unterordner: db.prepare("SELECT COUNT(*) AS n FROM ordner WHERE eltern_id = ?"),
+    prozesseImOrdner: db.prepare("SELECT COUNT(*) AS n FROM prozesse WHERE ordner_id = ?"),
+    ordnerLoeschen: db.prepare("DELETE FROM ordner WHERE id = ?"),
+    prozessEinordnen: db.prepare("UPDATE prozesse SET ordner_id = ? WHERE id = ?"),
+    prozessBeschreiben: db.prepare("UPDATE prozesse SET beschreibung = ? WHERE id = ?"),
     prozess: db.prepare("SELECT * FROM prozesse WHERE id = ?"),
     letzteVersion: db.prepare("SELECT * FROM prozess_versionen WHERE prozess_id = ? ORDER BY version DESC LIMIT 1"),
     version: db.prepare("SELECT * FROM prozess_versionen WHERE prozess_id = ? AND version = ?"),
     versionen: db.prepare("SELECT id, version, ki_modell, notiz, erstellt FROM prozess_versionen WHERE prozess_id = ? ORDER BY version DESC"),
     naechsteVersion: db.prepare("SELECT COALESCE(MAX(version), 0) + 1 AS n FROM prozess_versionen WHERE prozess_id = ?"),
-    neuerProzess: db.prepare("INSERT INTO prozesse (id, name, erstellt, geaendert, arbeitsbereich_id) VALUES (?, ?, ?, ?, ?)"),
+    neuerProzess: db.prepare("INSERT INTO prozesse (id, name, erstellt, geaendert, arbeitsbereich_id, ordner_id, beschreibung) VALUES (?, ?, ?, ?, ?, ?, ?)"),
     prozessAktualisieren: db.prepare("UPDATE prozesse SET name = ?, geaendert = ? WHERE id = ?"),
     neueVersion: db.prepare(`
       INSERT INTO prozess_versionen (id, prozess_id, version, bpmn_xml, quelltext, ki_modell, ki_json, pruefung_json, notiz, erstellt)
@@ -128,6 +172,19 @@ function createRepository(db) {
       UPDATE kommentare SET status = ?, text = ?, entschieden_von = ?, entschieden = ?, version_uebernommen = ?
       WHERE id = ? AND status = 'offen'`)
   };
+
+  function eigenerOrdner(arbeitsbereichId, ordnerId) {
+    const o = stmts.einOrdner.get(String(ordnerId || ""));
+    if (!o || o.arbeitsbereich_id !== arbeitsbereichId) throw new OrdnerFehler("Ordner nicht gefunden.", 404);
+    return o;
+  }
+
+  // Ebene eines Ordners: 1 = oberste Ebene im Register
+  function ordnerTiefe(ordnerId) {
+    let t = 0;
+    for (let o = stmts.einOrdner.get(ordnerId); o && t <= MAX_ORDNER_TIEFE; o = o.eltern_id ? stmts.einOrdner.get(o.eltern_id) : null) t += 1;
+    return t;
+  }
 
   return {
     // Ohne Angabe alle Prozesse, sonst nur die eines Arbeitsbereichs
@@ -177,16 +234,26 @@ function createRepository(db) {
 
     // Legt den Prozess an, falls nötig, und speichert eine neue Version.
     // arbeitsbereichId gilt nur für neue Prozesse; bestehende bleiben in ihrem Bereich.
-    speichereVersion({ prozessId, name, arbeitsbereichId = null, bpmnXml, quelltext = "", kiModell = "", kiJson = "", pruefungJson = "", notiz = "" }) {
+    // ordnerId und beschreibung: undefined lässt den bisherigen Stand (MCP), sonst neu setzen (null = oberste Ebene).
+    // Der Ordner muss zum Bereich des Prozesses gehören, sonst OrdnerFehler und nichts wird gespeichert.
+    speichereVersion({ prozessId, name, arbeitsbereichId = null, ordnerId, beschreibung, bpmnXml, quelltext = "", kiModell = "", kiJson = "", pruefungJson = "", notiz = "" }) {
       const zeit = jetzt();
       db.exec("BEGIN");
       try {
         let id = prozessId;
-        if (!id || !stmts.prozess.get(id)) {
+        const vorhanden = id ? stmts.prozess.get(id) : null;
+        const bereich = vorhanden ? vorhanden.arbeitsbereich_id : (arbeitsbereichId || STANDARD_BEREICH);
+        if (ordnerId) {
+          const o = stmts.einOrdner.get(ordnerId);
+          if (!o || o.arbeitsbereich_id !== bereich) throw new OrdnerFehler("Den gewählten Ordner gibt es in diesem Arbeitsbereich nicht. Bitte neu wählen.", 400);
+        }
+        if (!vorhanden) {
           id = crypto.randomUUID();
-          stmts.neuerProzess.run(id, name || "Neuer Prozess", zeit, zeit, arbeitsbereichId || STANDARD_BEREICH);
+          stmts.neuerProzess.run(id, name || "Neuer Prozess", zeit, zeit, bereich, ordnerId || null, beschreibung || "");
         } else {
-          stmts.prozessAktualisieren.run(name || stmts.prozess.get(id).name, zeit, id);
+          stmts.prozessAktualisieren.run(name || vorhanden.name, zeit, id);
+          if (ordnerId !== undefined) stmts.prozessEinordnen.run(ordnerId || null, id);
+          if (beschreibung !== undefined) stmts.prozessBeschreiben.run(beschreibung, id);
         }
         const version = stmts.naechsteVersion.get(id).n;
         stmts.neueVersion.run(crypto.randomUUID(), id, version, bpmnXml, quelltext, kiModell, kiJson, pruefungJson, notiz, zeit);
@@ -196,6 +263,43 @@ function createRepository(db) {
         db.exec("ROLLBACK");
         throw error;
       }
+    },
+
+    // ---------- Prozessregister (Ordner je Arbeitsbereich) ----------
+
+    // Schnittstelle des Bausteins kern/modellierung/register.js
+    register(arbeitsbereichId) {
+      return {
+        ordner: stmts.ordnerBereich.all(arbeitsbereichId),
+        prozesse: stmts.prozesseRegister.all(arbeitsbereichId),
+        maxTiefe: MAX_ORDNER_TIEFE
+      };
+    },
+
+    legeOrdnerAn(arbeitsbereichId, { name, elternId = null }) {
+      const eltern = elternId ? eigenerOrdner(arbeitsbereichId, elternId) : null;
+      if (eltern && ordnerTiefe(eltern.id) >= MAX_ORDNER_TIEFE) throw new OrdnerFehler(`Ordner gehen höchstens ${MAX_ORDNER_TIEFE} Ebenen tief.`, 400);
+      if (stmts.ordnerNameVergeben.get(arbeitsbereichId, eltern ? eltern.id : "", name, "")) throw new OrdnerFehler("Einen Ordner mit diesem Namen gibt es hier schon.", 409);
+      const id = crypto.randomUUID();
+      const zeit = jetzt();
+      stmts.neuerOrdner.run(id, arbeitsbereichId, eltern ? eltern.id : null, name, zeit, zeit);
+      return { id, elternId: eltern ? eltern.id : null, name };
+    },
+
+    benenneOrdnerUm(arbeitsbereichId, ordnerId, name) {
+      const o = eigenerOrdner(arbeitsbereichId, ordnerId);
+      if (stmts.ordnerNameVergeben.get(arbeitsbereichId, o.eltern_id || "", name, o.id)) throw new OrdnerFehler("Einen Ordner mit diesem Namen gibt es hier schon.", 409);
+      stmts.ordnerUmbenennen.run(name, jetzt(), o.id);
+      return { id: o.id, elternId: o.eltern_id, name };
+    },
+
+    // Nur leere Ordner; Prozesse und Unterordner bleiben unangetastet
+    loescheOrdner(arbeitsbereichId, ordnerId) {
+      const o = eigenerOrdner(arbeitsbereichId, ordnerId);
+      if (stmts.unterordner.get(o.id).n > 0) throw new OrdnerFehler("Der Ordner enthält noch Ordner. Löschen geht nur bei einem leeren Ordner.", 409);
+      if (stmts.prozesseImOrdner.get(o.id).n > 0) throw new OrdnerFehler("Im Ordner liegen noch Prozesse. Löschen geht nur bei einem leeren Ordner.", 409);
+      stmts.ordnerLoeschen.run(o.id);
+      return true;
     },
 
     listeKommentare(prozessId) {

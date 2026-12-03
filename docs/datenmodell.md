@@ -20,6 +20,8 @@ Datenbank: SQLite (in Node eingebaut, `node:sqlite`), Datei unter `DATA_DIR` (St
 | erstellt | TEXT | ISO-Zeitstempel |
 | geaendert | TEXT | ISO-Zeitstempel der letzten Version |
 | arbeitsbereich_id | TEXT | Verweis auf arbeitsbereiche.id (seit Migration 3) |
+| ordner_id | TEXT | Verweis auf ordner.id, NULL = oberste Ebene des Prozessregisters (seit Migration 4) |
+| beschreibung | TEXT | Kurzbeschreibung für die Karte im Prozessregister, höchstens 300 Zeichen (seit Migration 4) |
 
 ### arbeitsbereiche (gebaut 17.11.2026, Migration 3)
 
@@ -30,6 +32,19 @@ Jeder Prozess gehört zu genau einem Arbeitsbereich. Die Migration legt „Allge
 | id | TEXT | UUID, beim Startbereich `allgemein` |
 | name | TEXT | Name, eindeutig ohne Rücksicht auf Groß- und Kleinschreibung, höchstens 60 Zeichen |
 | erstellt | TEXT | ISO-Zeitstempel |
+
+### ordner (gebaut 03.12.2026, Migration 4)
+
+Prozessregister wie im Portal-Modul Modellierung, aber je Arbeitsbereich: frei benannte Ordner, höchstens 3 Ebenen. Namen sind je Bereich und Ebene eindeutig (ohne Rücksicht auf Groß- und Kleinschreibung), höchstens 80 Zeichen. Löschen nur leerer Ordner. Ordner und Kurzbeschreibung speichert die App mit der nächsten Version; fehlen sie im Aufruf (MCP), bleibt der bisherige Stand. Verschieben in einen anderen Bereich setzt `ordner_id` auf NULL.
+
+| Spalte | Typ | Bedeutung |
+|---|---|---|
+| id | TEXT | UUID |
+| arbeitsbereich_id | TEXT | Verweis auf arbeitsbereiche.id |
+| eltern_id | TEXT | Verweis auf ordner.id, NULL = oberste Ebene |
+| name | TEXT | Ordnername |
+| erstellt | TEXT | ISO-Zeitstempel |
+| geaendert | TEXT | ISO-Zeitstempel |
 
 ### prozess_versionen
 

@@ -31,8 +31,17 @@
     elementBeschreibung: $("element-beschreibung"),
     elementWissen: $("element-wissen"),
     elementId: $("element-id"),
-    dialogProzesse: $("dialog-prozesse"),
-    prozessListe: $("prozess-liste"),
+    appMain: $("app-main"),
+    registerSeite: $("register-seite"),
+    registerWurzel: $("register"),
+    registerBereichName: $("register-bereich-name"),
+    btnRegister: $("btn-register"),
+    prozessKurz: $("prozess-kurz"),
+    kurzZaehler: $("kurz-zaehler"),
+    prozessOrdner: $("prozess-ordner"),
+    blockProzessBereich: $("block-prozess-bereich"),
+    prozessBereich: $("prozess-bereich"),
+    prozessLoeschen: $("btn-prozess-loeschen"),
     dialogLogin: $("dialog-login"),
     formLogin: $("form-login"),
     loginPasswort: $("login-passwort"),
@@ -56,8 +65,7 @@
     dialogVorschlaege: $("dialog-vorschlaege"),
     vorschlagListe: $("vorschlag-liste"),
     vorschlaegeZahl: $("vorschlaege-zahl"),
-    arbeitsbereich: $("arbeitsbereich"),
-    dialogBereichName: $("dialog-bereich-name")
+    arbeitsbereich: $("arbeitsbereich")
   };
 
   const LEER_XML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -118,9 +126,19 @@
     // Kommentare und Vorschläge des gespeicherten Prozesses (kommentareFuer: dessen id)
     kommentare: [],
     kommentareFuer: null,
-    // Arbeitsbereiche; bereich ist der aktive, er begrenzt Prozessliste und Vorschläge
+    // Arbeitsbereiche; bereich ist der aktive, er begrenzt Prozessregister und Vorschläge
     bereiche: [],
-    bereich: null
+    bereich: null,
+    // Arbeitsbereich des offenen gespeicherten Prozesses (kann vom aktiven abweichen); null bei neuem Prozess
+    prozessBereich: null,
+    // Prozessregister (Baustein kern/modellierung/register.js) und für welchen Bereich es gebaut ist
+    register: null,
+    registerFuer: null,
+    ansicht: "editor",
+    // Felder aus der Sicherung im Browser, bis der Prozess dazu geladen ist
+    entwurfFelder: null,
+    // Die Ordnerauswahl passt zum offenen Prozess (false, solange sie lädt); nur dann kommt sie in die Sicherung
+    ordnerGueltig: false
   };
 
   // Aufruf aus dem Chat (?prozess=…&element=…) oder Rückweg nach der Anmeldung (?weiter=chat)
@@ -1056,6 +1074,9 @@
       const body = {
         prozessId: state.prozessId,
         name: el.prozessname.value.trim() || "Neuer Prozess",
+        beschreibung: el.prozessKurz.value,
+        // Konnte die Ordnerauswahl nicht laden, bleibt der Ordner auf dem Server, wie er ist
+        ...(state.ordnerGueltig ? { ordnerId: el.prozessOrdner.value || null } : {}),
         bpmnXml,
         quelltext: el.quelltext.value,
         arbeitsbereichId: state.bereich,
@@ -1063,6 +1084,8 @@
         ...(state.letzteErzeugung || {})
       };
       const ergebnis = await api("/api/prozesse", { method: "POST", body });
+      // Ein neuer Prozess landet im aktiven Arbeitsbereich
+      if (!state.prozessId || state.prozessId !== ergebnis.id) state.prozessBereich = state.bereich;
       state.prozessId = ergebnis.id;
       state.version = ergebnis.version;
       state.letzteErzeugung = null;
@@ -1070,6 +1093,7 @@
       speicherSchreiben("pp.prozessId", ergebnis.id);
       setDirty(false);
       toast(`Gespeichert als Version ${ergebnis.version}.`, "ok");
+      zeigeProzessAngaben();
       await ladeKommentare();
     } catch (error) {
       if (error.status !== 401) toast(`Speichern fehlgeschlagen: ${error.message}`, "error");
@@ -1080,6 +1104,8 @@
     try {
       const prozess = await api(`/api/prozesse/${encodeURIComponent(id)}`);
       if (!prozess.aktuell) throw new Error("Keine Version vorhanden.");
+      // bpmn-js braucht eine sichtbare Fläche, sonst scheitert das Einpassen beim Import
+      zeigeEditor();
       await importiere(prozess.aktuell.bpmn_xml);
       verbergeLeerHinweis();
       verlaufLeeren();
@@ -1087,15 +1113,21 @@
       state.prozessId = prozess.id;
       state.version = prozess.aktuell.version;
       state.letzteErzeugung = null;
+      // Beim Start gelten Name, Texte und Ordner aus der Sicherung im Browser, sofern sie dort stehen
+      const entwurf = felderBehalten ? state.entwurfFelder || {} : null;
       if (!felderBehalten) {
         el.prozessname.value = prozess.name;
         el.quelltext.value = prozess.aktuell.quelltext || "";
-        aktualisiereZaehler();
-        entwurfSichern();
       }
+      el.prozessKurz.value = entwurf && "kurz" in entwurf ? entwurf.kurz : prozess.beschreibung || "";
+      aktualisiereZaehler();
+      entwurfSichern();
       speicherSchreiben("pp.prozessId", prozess.id);
+      state.prozessBereich = prozess.arbeitsbereich_id || null;
       // Ein Prozess aus einem anderen Bereich (Chat-Link, letzte Sitzung) macht seinen Bereich zum aktiven
       if (prozess.arbeitsbereich_id && prozess.arbeitsbereich_id !== state.bereich) waehleBereich(prozess.arbeitsbereich_id);
+      await zeigeProzessAngaben(entwurf && "ordnerId" in entwurf ? entwurf.ordnerId : prozess.ordner_id);
+      state.entwurfFelder = null;
       el.ergebnis.hidden = true;
       setDirty(false);
       await ladeKommentare();
@@ -1131,7 +1163,7 @@
       return o;
     }));
     if (state.bereich) el.arbeitsbereich.value = state.bereich;
-    el.dialogBereichName.textContent = bereichsName();
+    el.registerBereichName.textContent = bereichsName();
   }
 
   async function ladeBereiche() {
@@ -1147,6 +1179,9 @@
     speicherSchreiben("pp.arbeitsbereich", id);
     zeigeBereiche();
     aktualisiereVorschlagZahl();
+    // Ein neuer, noch nicht gespeicherter Prozess landet im aktiven Bereich: Ordnerauswahl mitziehen
+    if (!state.prozessId) zeigeProzessAngaben(null);
+    if (state.ansicht === "register") zeigeRegister();
   }
 
   async function bereichAnlegen() {
@@ -1157,7 +1192,6 @@
       await ladeBereiche();
       waehleBereich(bereich.id);
       toast(`Arbeitsbereich „${bereich.name}“ angelegt. Neue Prozesse landen jetzt dort.`, "ok");
-      if (el.dialogProzesse.open) zeigeProzesse();
     } catch (error) {
       if (error.status !== 401) toast(error.message, "error");
     }
@@ -1170,112 +1204,182 @@
     try {
       await api(`/api/arbeitsbereiche/${encodeURIComponent(state.bereich)}`, { method: "PATCH", body: { name } });
       await ladeBereiche();
+      if (state.prozessId) zeigeProzessAngaben();
     } catch (error) {
       if (error.status !== 401) toast(error.message, "error");
     }
   }
 
-  // Auswahl am Prozess in der Liste, um ihn einem anderen Bereich zuzuordnen
-  function verschiebenAuswahl(p) {
-    const auswahl = document.createElement("select");
-    auswahl.className = "bereich-verschieben";
-    auswahl.title = "In einen anderen Arbeitsbereich verschieben";
-    auswahl.setAttribute("aria-label", `Arbeitsbereich von ${p.name}`);
-    auswahl.replaceChildren(...state.bereiche.map((b) => {
-      const o = document.createElement("option");
-      o.value = b.id;
-      o.textContent = b.id === p.arbeitsbereich_id ? b.name : `nach ${b.name}`;
-      return o;
-    }));
-    auswahl.value = p.arbeitsbereich_id;
-    auswahl.addEventListener("change", async () => {
-      const ziel = auswahl.value;
+  // ---------- Prozessregister ----------
+
+  // Arbeitsbereich, in dem der offene Prozess liegt oder als neuer Prozess landen wird
+  function bereichDesProzesses() {
+    return (state.prozessId && state.prozessBereich) || state.bereich;
+  }
+
+  // Ordnerauswahl, Bereichsauswahl und Löschen für den offenen Prozess.
+  // ordnerId: zu wählender Ordner (null = oberste Ebene); ohne Angabe bleibt die aktuelle Auswahl.
+  let angabenLauf = 0;
+  async function zeigeProzessAngaben(ordnerId) {
+    const lauf = ++angabenLauf;
+    const gewuenscht = ordnerId === undefined ? el.prozessOrdner.value || null : ordnerId;
+    state.ordnerGueltig = false;
+    const bereich = bereichDesProzesses();
+    const gespeichert = Boolean(state.prozessId && state.prozessBereich);
+    el.prozessLoeschen.hidden = !gespeichert;
+    el.blockProzessBereich.hidden = !gespeichert || state.bereiche.length < 2;
+    if (gespeichert) {
+      el.prozessBereich.replaceChildren(...state.bereiche.map((b) => new Option(b.name, b.id)));
+      el.prozessBereich.value = state.prozessBereich;
+    }
+    let ordner = [];
+    let geladen = false;
+    if (bereich) {
       try {
-        await api(`/api/prozesse/${encodeURIComponent(p.id)}`, { method: "PATCH", body: { arbeitsbereichId: ziel } });
-        toast(`„${p.name}“ liegt jetzt in „${bereichsName(ziel)}“.`, "ok");
-        await ladeBereiche();
-        aktualisiereVorschlagZahl();
-        zeigeProzesse();
+        ordner = (await api(`/api/arbeitsbereiche/${encodeURIComponent(bereich)}/register`)).ordner || [];
+        geladen = true;
       } catch (error) {
-        auswahl.value = p.arbeitsbereich_id;
-        if (error.status !== 401) toast(error.message, "error");
+        if (error.status !== 401) toast(`Ordner konnten nicht geladen werden: ${error.message}`, "error");
       }
-    });
-    return auswahl;
+    }
+    // Inzwischen kam ein neuerer Aufruf (z. B. anderer Prozess geöffnet): dessen Ergebnis gilt
+    if (lauf !== angabenLauf) return;
+    const optionen = [new Option("Prozessregister (oberste Ebene)", "")];
+    for (const o of window.PPRegister.ordnerMitTiefe(ordner)) {
+      optionen.push(new Option(`${"   ".repeat(o.tiefe - 1)}${o.name}`, o.id));
+    }
+    el.prozessOrdner.replaceChildren(...optionen);
+    el.prozessOrdner.value = gewuenscht && ordner.some((o) => o.id === gewuenscht) ? gewuenscht : "";
+    state.ordnerGueltig = geladen;
   }
 
-  async function zeigeProzesse() {
-    el.prozessListe.innerHTML = `<li class="prozess-leer">Wird geladen …</li>`;
-    if (!el.dialogProzesse.open) el.dialogProzesse.showModal();
-    try {
-      await ladeBereiche();
-      const liste = await api(state.bereich ? `/api/prozesse?arbeitsbereich=${encodeURIComponent(state.bereich)}` : "/api/prozesse");
-      if (liste.length === 0) {
-        el.prozessListe.innerHTML = `<li class="prozess-leer">In diesem Arbeitsbereich sind noch keine Prozesse gespeichert.</li>`;
-        return;
+  // Ohne geladenen Prozess (neu oder Modell aus der Sicherung im Browser): Angaben zum Prozess wiederherstellen
+  async function stelleAngabenWiederHer() {
+    const entwurf = state.entwurfFelder || {};
+    state.entwurfFelder = null;
+    if (state.prozessId) {
+      try {
+        const prozess = await api(`/api/prozesse/${encodeURIComponent(state.prozessId)}`);
+        state.prozessBereich = prozess.arbeitsbereich_id || null;
+        if (!("kurz" in entwurf)) el.prozessKurz.value = prozess.beschreibung || "";
+        aktualisiereZaehler();
+        return zeigeProzessAngaben("ordnerId" in entwurf ? entwurf.ordnerId : prozess.ordner_id);
+      } catch (error) {
+        if (error.status === 401) return undefined;
+        // Den Prozess gibt es nicht mehr: beim Speichern entsteht ein neuer im aktiven Bereich
+        state.prozessBereich = null;
       }
-      el.prozessListe.replaceChildren(...liste.map((p) => {
-        const li = document.createElement("li");
-        li.className = "prozess-eintrag";
-        const oeffnen = document.createElement("button");
-        oeffnen.type = "button";
-        oeffnen.className = "prozess-oeffnen";
-        const name = document.createElement("span");
-        name.className = "prozess-name";
-        name.textContent = p.name;
-        const meta = document.createElement("span");
-        meta.className = "prozess-meta";
-        meta.textContent = `Version ${p.version || 1}, geändert ${new Date(p.geaendert).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" })}`;
-        oeffnen.append(name, meta);
-        oeffnen.addEventListener("click", async () => {
-          if (state.dirty && !window.confirm("Ungespeicherte Änderungen gehen verloren. Trotzdem öffnen?")) return;
-          el.dialogProzesse.close();
-          await ladeProzess(p.id);
-        });
-        const loeschen = document.createElement("button");
-        loeschen.type = "button";
-        loeschen.className = "btn btn-ghost btn-icon btn-danger";
-        loeschen.title = "Löschen";
-        loeschen.setAttribute("aria-label", `${p.name} löschen`);
-        loeschen.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"></path></svg>`;
-        loeschen.addEventListener("click", async () => {
-          if (!window.confirm(`"${p.name}" mit allen Versionen löschen?`)) return;
-          try {
-            await api(`/api/prozesse/${encodeURIComponent(p.id)}`, { method: "DELETE" });
-            if (state.prozessId === p.id) {
-              state.prozessId = null;
-              setDirty(true);
-            }
-            zeigeProzesse();
-          } catch (error) {
-            toast(error.message, "error");
-          }
-        });
-        if (state.bereiche.length > 1) li.append(oeffnen, verschiebenAuswahl(p), loeschen);
-        else li.append(oeffnen, loeschen);
-        return li;
-      }));
+    }
+    return zeigeProzessAngaben("ordnerId" in entwurf ? entwurf.ordnerId : null);
+  }
+
+  // Verschiebt den offenen Prozess sofort in einen anderen Arbeitsbereich, ohne neue Version; dort oberste Ebene
+  async function verschiebeInBereich() {
+    const ziel = el.prozessBereich.value;
+    if (!state.prozessId || !ziel || ziel === state.prozessBereich) return;
+    const name = el.prozessname.value.trim() || "Der Prozess";
+    try {
+      await api(`/api/prozesse/${encodeURIComponent(state.prozessId)}`, { method: "PATCH", body: { arbeitsbereichId: ziel } });
+      state.prozessBereich = ziel;
+      await ladeBereiche();
+      waehleBereich(ziel);
+      await zeigeProzessAngaben(null);
+      entwurfSichern();
+      toast(`„${name}“ liegt jetzt in „${bereichsName(ziel)}“, dort auf der obersten Ebene des Prozessregisters.`, "ok");
     } catch (error) {
-      el.prozessListe.innerHTML = "";
+      el.prozessBereich.value = state.prozessBereich;
       if (error.status !== 401) toast(error.message, "error");
     }
   }
 
-  async function neu() {
-    if (state.dirty && !window.confirm("Ungespeicherte Änderungen gehen verloren. Neu beginnen?")) return;
+  async function loescheProzess() {
+    if (!state.prozessId) return;
+    const name = el.prozessname.value.trim() || "ohne Namen";
+    if (!window.confirm(`Prozess „${name}“ mit allen Versionen löschen?`)) return;
+    try {
+      await api(`/api/prozesse/${encodeURIComponent(state.prozessId)}`, { method: "DELETE" });
+      await neu({ ohneRueckfrage: true });
+      toast(`„${name}“ wurde gelöscht.`, "ok");
+      await zeigeRegister();
+    } catch (error) {
+      if (error.status !== 401) toast(`Löschen fehlgeschlagen: ${error.message}`, "error");
+    }
+  }
+
+  // Ganze Seite statt Editor; der Editor bleibt im Hintergrund mit allem, was offen ist
+  async function zeigeRegister() {
+    state.ansicht = "register";
+    el.appMain.hidden = true;
+    el.registerSeite.hidden = false;
+    document.body.classList.add("im-register");
+    el.btnRegister.setAttribute("aria-pressed", "true");
+    if (!state.bereich) return;
+    // Jeder Arbeitsbereich hat sein eigenes Register
+    if (!state.register || state.registerFuer !== state.bereich) {
+      state.registerFuer = state.bereich;
+      state.register = window.PPRegister.erstelle({
+        wurzel: el.registerWurzel,
+        api: `/api/arbeitsbereiche/${encodeURIComponent(state.bereich)}`,
+        prozessLink: (id) => `#p=${encodeURIComponent(id)}`,
+        beiNeu: (ordnerId) => neu({ ordnerId }),
+        beiAbgemeldet: zeigeLogin
+      });
+    }
+    try {
+      await state.register.laden();
+    } catch (error) {
+      if (error.status !== 401) toast(`Das Prozessregister konnte nicht geladen werden: ${error.message}`, "error");
+    }
+  }
+
+  function zeigeEditor() {
+    if (state.ansicht === "editor") return;
+    state.ansicht = "editor";
+    el.registerSeite.hidden = true;
+    el.appMain.hidden = false;
+    document.body.classList.remove("im-register");
+    el.btnRegister.setAttribute("aria-pressed", "false");
+    if (state.modeler) state.modeler.get("canvas").resized();
+    // Ordner können im Register umbenannt oder gelöscht worden sein
+    zeigeProzessAngaben();
+  }
+
+  // Karte im Prozessregister (#p=<id>): Prozess im Editor öffnen; true, wenn die Adresse einen Prozess nannte
+  async function oeffneAusHash() {
+    const treffer = /^#p=(.+)$/.exec(window.location.hash);
+    if (!treffer) return false;
+    const id = decodeURIComponent(treffer[1]);
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    if (id === state.prozessId) {
+      zeigeEditor();
+      return true;
+    }
+    if (state.dirty && !window.confirm("Ungespeicherte Änderungen gehen verloren. Trotzdem öffnen?")) return true;
+    await ladeProzess(id);
+    return true;
+  }
+
+  // Leerer neuer Prozess im aktiven Arbeitsbereich, optional gleich in einem Ordner; false, wenn abgebrochen
+  async function neu({ ordnerId = null, ohneRueckfrage = false } = {}) {
+    if (!ohneRueckfrage && state.dirty && !window.confirm("Ungespeicherte Änderungen gehen verloren. Neu beginnen?")) return false;
+    zeigeEditor();
     await importiere(LEER_XML);
     verlaufLeeren();
     state.prozessId = null;
+    state.prozessBereich = null;
     state.letzteErzeugung = null;
     ladeKommentare();
     el.prozessname.value = "";
+    el.prozessKurz.value = "";
     el.quelltext.value = "";
     aktualisiereZaehler();
+    await zeigeProzessAngaben(ordnerId);
     entwurfSichern();
     speicherSchreiben("pp.prozessId", "");
     el.ergebnis.hidden = true;
     el.leerHinweis.hidden = false;
     setDirty(false);
+    return true;
   }
 
   function oeffneDatei() {
@@ -1289,12 +1393,17 @@
     const reader = new FileReader();
     reader.onload = async () => {
       try {
+        zeigeEditor();
         await importiere(String(reader.result || ""));
         verbergeLeerHinweis();
         verlaufLeeren();
         state.prozessId = null;
+        state.prozessBereich = null;
         state.letzteErzeugung = null;
         ladeKommentare();
+        el.prozessKurz.value = "";
+        aktualisiereZaehler();
+        await zeigeProzessAngaben(null);
         const definitions = state.modeler.getDefinitions();
         const prozess = (definitions.rootElements || []).find((r) => r.$type === "bpmn:Process");
         el.prozessname.value = (prozess && prozess.name) || datei.name.replace(/\.(bpmn|xml)$/i, "");
@@ -1355,10 +1464,17 @@
   function aktualisiereZaehler() {
     const n = el.quelltext.value.length;
     el.zaehler.textContent = n ? `(${n.toLocaleString("de-DE")} Zeichen)` : "";
+    const k = el.prozessKurz.value.length;
+    el.kurzZaehler.textContent = k ? `(${k} von 300)` : "";
   }
 
   const entwurfSichern = debounce(() => {
-    speicherSchreiben("pp.entwurf", JSON.stringify({ name: el.prozessname.value, text: el.quelltext.value }));
+    speicherSchreiben("pp.entwurf", JSON.stringify({
+      name: el.prozessname.value,
+      text: el.quelltext.value,
+      kurz: el.prozessKurz.value,
+      ...(state.ordnerGueltig ? { ordnerId: el.prozessOrdner.value || null } : {})
+    }));
   }, 400);
 
   function entwurfLaden() {
@@ -1368,6 +1484,8 @@
       const entwurf = JSON.parse(roh);
       el.prozessname.value = entwurf.name || "";
       el.quelltext.value = entwurf.text || "";
+      if ("kurz" in entwurf) el.prozessKurz.value = entwurf.kurz || "";
+      state.entwurfFelder = entwurf;
       aktualisiereZaehler();
     } catch {
       /* ignorieren */
@@ -1541,7 +1659,8 @@
       el.loginPasswort.value = "";
       el.dialogLogin.close();
       if (await nachAnmeldung(anmeldung.konto)) return;
-      await oeffneAusAdresse();
+      if (await oeffneAusAdresse() || await oeffneAusHash()) return;
+      await stelleAngabenWiederHer();
     } catch (error) {
       el.loginFehler.textContent = error.message;
       el.loginFehler.hidden = false;
@@ -1617,8 +1736,9 @@
 
     $("btn-erzeugen").addEventListener("click", modellErzeugen);
     $("btn-speichern").addEventListener("click", speichern);
-    $("btn-prozesse").addEventListener("click", zeigeProzesse);
-    $("btn-neu").addEventListener("click", neu);
+    el.btnRegister.addEventListener("click", () => (state.ansicht === "register" ? zeigeEditor() : zeigeRegister()));
+    $("btn-zum-editor").addEventListener("click", zeigeEditor);
+    $("btn-neu").addEventListener("click", () => neu());
     $("btn-oeffnen").addEventListener("click", oeffneDatei);
     $("btn-export").addEventListener("click", exportBpmn);
     $("btn-svg").addEventListener("click", exportSvg);
@@ -1641,7 +1761,18 @@
       await api("/api/abmelden", { method: "POST" }).catch(() => {});
       zeigeLogin();
     });
-    el.dialogProzesse.querySelector("[data-close]").addEventListener("click", () => el.dialogProzesse.close());
+    window.addEventListener("hashchange", oeffneAusHash);
+    el.prozessKurz.addEventListener("input", () => {
+      aktualisiereZaehler();
+      entwurfSichern();
+      setDirty(true);
+    });
+    el.prozessOrdner.addEventListener("change", () => {
+      entwurfSichern();
+      setDirty(true);
+    });
+    el.prozessBereich.addEventListener("change", verschiebeInBereich);
+    el.prozessLoeschen.addEventListener("click", loescheProzess);
     el.arbeitsbereich.addEventListener("change", () => waehleBereich(el.arbeitsbereich.value));
     $("btn-bereich-neu").addEventListener("click", bereichAnlegen);
     $("btn-bereich-umbenennen").addEventListener("click", bereichUmbenennen);
@@ -1687,8 +1818,10 @@
       }
       if (await nachAnmeldung(sitzung.konto)) return;
       if (await oeffneAusAdresse()) return;
+      if (await oeffneAusHash()) return;
       const letzte = speicherLesen("pp.prozessId");
       if (letzte && !modellEntwurf) await ladeProzess(letzte, { felderBehalten: Boolean(speicherLesen("pp.entwurf")) });
+      else await stelleAngabenWiederHer();
     } catch (error) {
       if (error.status !== 401) toast(error.message, "error");
     }

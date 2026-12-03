@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/kern/modellierung/vendor/bpmn-js/diagram-js.css">
   <link rel="stylesheet" href="/kern/modellierung/vendor/bpmn-js/bpmn-js.css">
   <link rel="stylesheet" href="/kern/modellierung/vendor/bpmn-js/bpmn-embedded.css">
+  <link rel="stylesheet" href="/kern/modellierung/arbeitsflaeche.css">
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -20,15 +21,15 @@
           <span class="brand-dark">Prozess</span><span class="brand-accent">Pilot</span>
           <span class="brand-badge">Entwurf 0.1</span>
         </div>
-        <label class="bereich-wahl" title="Arbeitsbereich: Meine Prozesse und Vorschläge zeigen nur diesen Bereich, neue Prozesse landen hier">
+        <label class="bereich-wahl" title="Arbeitsbereich: Prozessregister und Vorschläge zeigen nur diesen Bereich, neue Prozesse landen hier">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
           <select id="arbeitsbereich" aria-label="Arbeitsbereich"></select>
         </label>
       </div>
       <div class="toolbar" aria-label="Werkzeugleiste">
-        <button class="btn btn-secondary" id="btn-prozesse" type="button">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"></path></svg>
-          <span class="btn-label">Meine Prozesse</span>
+        <button class="btn btn-secondary" id="btn-register" type="button" aria-pressed="false" title="Prozessregister des Arbeitsbereichs">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
+          <span class="btn-label">Prozessregister</span>
         </button>
         <button class="btn btn-secondary" id="btn-neu" type="button">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
@@ -69,11 +70,27 @@
       </div>
     </header>
 
-    <main class="app-main">
+    <main class="app-main" id="app-main">
       <aside class="panel panel-erfassen" aria-label="Prozess erfassen">
         <div class="panel-block">
           <label class="field-label" for="prozessname">Name des Prozesses</label>
           <input class="input" id="prozessname" type="text" placeholder="z. B. Antrag auf Wohngeld bearbeiten" autocomplete="off">
+        </div>
+
+        <div class="panel-block">
+          <label class="field-label" for="prozess-kurz">Kurzbeschreibung <span class="muted" id="kurz-zaehler"></span></label>
+          <textarea class="input textarea-kurz" id="prozess-kurz" rows="2" maxlength="300" placeholder="Worum geht es? Erscheint auf der Karte im Prozessregister."></textarea>
+        </div>
+
+        <div class="panel-reihe">
+          <div class="panel-block">
+            <label class="field-label" for="prozess-ordner">Ordner</label>
+            <select class="input" id="prozess-ordner"></select>
+          </div>
+          <div class="panel-block" id="block-prozess-bereich" hidden>
+            <label class="field-label" for="prozess-bereich">Arbeitsbereich</label>
+            <select class="input" id="prozess-bereich" title="Verschiebt den Prozess sofort in einen anderen Arbeitsbereich, dort auf die oberste Ebene"></select>
+          </div>
         </div>
 
         <div class="panel-block mic-block">
@@ -124,6 +141,7 @@
         </section>
 
         <p class="leitsatz">Die KI entwirft, du prüfst und gibst frei.</p>
+        <button class="btn btn-ghost btn-klein btn-danger prozess-loeschen" id="btn-prozess-loeschen" type="button" hidden>Prozess löschen</button>
       </aside>
 
       <section class="editor" aria-label="BPMN-Editor">
@@ -191,23 +209,18 @@
       </section>
     </main>
 
+    <section class="register-seite" id="register-seite" aria-label="Prozessregister" hidden>
+      <div class="register-kopf">
+        <span class="bereich-titel"><span class="muted">Arbeitsbereich</span> <strong id="register-bereich-name"></strong></span>
+        <button class="btn btn-ghost btn-klein" id="btn-bereich-umbenennen" type="button">Umbenennen</button>
+        <button class="btn btn-secondary btn-klein" id="btn-bereich-neu" type="button">Neuer Arbeitsbereich</button>
+        <button class="btn btn-secondary btn-klein" id="btn-zum-editor" type="button">Zurück zum Editor</button>
+      </div>
+      <div class="register-flaeche" id="register"></div>
+    </section>
+
     <div id="toast-container" aria-live="polite" aria-atomic="true"></div>
   </div>
-
-  <dialog class="dialog" id="dialog-prozesse">
-    <div class="dialog-kopf">
-      <h2>Meine Prozesse</h2>
-      <button class="btn btn-ghost btn-icon" type="button" data-close aria-label="Schließen">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
-      </button>
-    </div>
-    <div class="bereich-leiste">
-      <span class="bereich-titel"><span class="muted">Arbeitsbereich</span> <strong id="dialog-bereich-name"></strong></span>
-      <button class="btn btn-ghost btn-klein" id="btn-bereich-umbenennen" type="button">Umbenennen</button>
-      <button class="btn btn-secondary btn-klein" id="btn-bereich-neu" type="button">Neuer Arbeitsbereich</button>
-    </div>
-    <ul class="prozess-liste" id="prozess-liste"></ul>
-  </dialog>
 
   <dialog class="dialog dialog-breit" id="dialog-vorschlaege">
     <div class="dialog-kopf">
@@ -237,6 +250,7 @@
   <script src="/kern/modellierung/editor.js"></script>
   <script src="spracherkennung.js"></script>
   <script src="/kern/modellierung/modell-lesen.js"></script>
+  <script src="/kern/modellierung/register.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

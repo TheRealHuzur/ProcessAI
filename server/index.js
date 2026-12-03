@@ -2,7 +2,7 @@
 import path from "node:path";
 import express from "express";
 import { config, findModel, verfuegbareModelle, findChatModel, verfuegbareChatModelle, ROOT_DIR } from "./config.js";
-import { oeffneDatenbank } from "./db.js";
+import { oeffneDatenbank, OrdnerFehler, MAX_ORDNER_NAME, MAX_KURZBESCHREIBUNG } from "./db.js";
 import { anmelden, abmelden, angemeldetesKonto, nurAngemeldet } from "./auth.js";
 import { erzeugeModell, aendereModell } from "./pipeline.js";
 import { LlmError } from "./llm.js";
@@ -161,6 +161,50 @@ export function erstelleApp({ db, llm, sprache = verschrifte } = {}) {
     return res.json(ergebnis);
   });
 
+  // Prozessregister je Arbeitsbereich (Schnittstelle des Bausteins kern/modellierung/register.js)
+  const bereichOder404 = (req, res) => {
+    const bereich = db.holeArbeitsbereich(req.params.id);
+    if (!bereich) res.status(404).json({ fehler: "Arbeitsbereich nicht gefunden." });
+    return bereich;
+  };
+
+  app.get("/api/arbeitsbereiche/:id/register", (req, res) => {
+    const bereich = bereichOder404(req, res);
+    if (bereich) res.json(db.register(bereich.id));
+  });
+
+  app.post("/api/arbeitsbereiche/:id/ordner", (req, res) => {
+    const bereich = bereichOder404(req, res);
+    if (!bereich) return;
+    try {
+      const body = req.body || {};
+      const ordner = db.legeOrdnerAn(bereich.id, { name: ordnerName(body.name), elternId: body.elternId ? String(body.elternId) : null });
+      res.status(201).json({ ordner });
+    } catch (error) {
+      ordnerFehler(res, error, "Ordner anlegen");
+    }
+  });
+
+  app.patch("/api/arbeitsbereiche/:id/ordner/:ordnerId", (req, res) => {
+    const bereich = bereichOder404(req, res);
+    if (!bereich) return;
+    try {
+      res.json({ ordner: db.benenneOrdnerUm(bereich.id, req.params.ordnerId, ordnerName((req.body || {}).name)) });
+    } catch (error) {
+      ordnerFehler(res, error, "Ordner umbenennen");
+    }
+  });
+
+  app.delete("/api/arbeitsbereiche/:id/ordner/:ordnerId", (req, res) => {
+    const bereich = bereichOder404(req, res);
+    if (!bereich) return;
+    try {
+      res.json({ ok: db.loescheOrdner(bereich.id, req.params.ordnerId) });
+    } catch (error) {
+      ordnerFehler(res, error, "Ordner löschen");
+    }
+  });
+
   app.get("/api/prozesse", (req, res) => {
     const arbeitsbereichId = req.query.arbeitsbereich ? String(req.query.arbeitsbereich) : null;
     res.json(db.listeProzesse({ arbeitsbereichId }));
@@ -182,21 +226,34 @@ export function erstelleApp({ db, llm, sprache = verschrifte } = {}) {
     if (arbeitsbereichId && !db.holeArbeitsbereich(arbeitsbereichId)) {
       return res.status(400).json({ fehler: "Den gewählten Arbeitsbereich gibt es nicht mehr. Bitte neu wählen." });
     }
-    const gespeichert = db.speichereVersion({
-      prozessId: body.prozessId ? String(body.prozessId) : null,
-      name: String(body.name || "").trim() || "Neuer Prozess",
-      arbeitsbereichId,
-      bpmnXml,
-      quelltext: String(body.quelltext || ""),
-      kiModell: String(body.kiModell || ""),
-      kiJson: body.kiJson ? JSON.stringify(body.kiJson) : "",
-      pruefungJson: body.pruefung ? JSON.stringify(body.pruefung) : "",
-      notiz: String(body.notiz || "")
-    });
+    // Ordner und Kurzbeschreibung nur, wenn mitgeschickt; sonst bleibt der bisherige Stand
+    const beschreibung = "beschreibung" in body ? kurzbeschreibung(body.beschreibung) : undefined;
+    if (beschreibung !== undefined && beschreibung.length > MAX_KURZBESCHREIBUNG) {
+      return res.status(400).json({ fehler: `Die Kurzbeschreibung ist zu lang (höchstens ${MAX_KURZBESCHREIBUNG} Zeichen).` });
+    }
+    const ordnerId = "ordnerId" in body ? (body.ordnerId ? String(body.ordnerId) : null) : undefined;
+    let gespeichert;
+    try {
+      gespeichert = db.speichereVersion({
+        prozessId: body.prozessId ? String(body.prozessId) : null,
+        name: String(body.name || "").trim() || "Neuer Prozess",
+        arbeitsbereichId,
+        ordnerId,
+        beschreibung,
+        bpmnXml,
+        quelltext: String(body.quelltext || ""),
+        kiModell: String(body.kiModell || ""),
+        kiJson: body.kiJson ? JSON.stringify(body.kiJson) : "",
+        pruefungJson: body.pruefung ? JSON.stringify(body.pruefung) : "",
+        notiz: String(body.notiz || "")
+      });
+    } catch (error) {
+      return ordnerFehler(res, error, "Speichern");
+    }
     res.json(gespeichert);
   });
 
-  // Prozess einem anderen Arbeitsbereich zuordnen
+  // Prozess einem anderen Arbeitsbereich zuordnen; dort liegt er auf der obersten Ebene des Registers
   app.patch("/api/prozesse/:id", (req, res) => {
     const arbeitsbereichId = String((req.body || {}).arbeitsbereichId || "");
     if (!db.holeArbeitsbereich(arbeitsbereichId)) return res.status(400).json({ fehler: "Arbeitsbereich nicht gefunden." });
@@ -296,6 +353,25 @@ const MAX_BEREICH_NAME = 60;
 function bereichsName(wert) {
   const name = String(wert || "").replace(/\s+/g, " ").trim();
   return name.length > 0 && name.length <= MAX_BEREICH_NAME ? name : "";
+}
+
+// Bereinigter Ordnername; leer oder zu lang ergibt einen OrdnerFehler
+function ordnerName(wert) {
+  const name = String(wert ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  if (!name) throw new OrdnerFehler("Bitte einen Namen für den Ordner eingeben.");
+  if (name.length > MAX_ORDNER_NAME) throw new OrdnerFehler(`Der Name ist zu lang (höchstens ${MAX_ORDNER_NAME} Zeichen).`);
+  return name;
+}
+
+// Kurzbeschreibung für die Karte: Zeilenumbrüche bleiben, sonst keine Steuerzeichen
+function kurzbeschreibung(wert) {
+  return String(wert ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function ordnerFehler(res, error, was) {
+  if (error instanceof OrdnerFehler) return res.status(error.status).json({ fehler: error.message });
+  console.error(`${was} fehlgeschlagen:`, error);
+  return res.status(500).json({ fehler: `Unerwarteter Fehler: ${was}.` });
 }
 
 function kommentarFehler(res, error) {
