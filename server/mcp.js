@@ -12,6 +12,7 @@ import { LlmError } from "./llm.js";
 import { erzeugeHandbuch, HandbuchFehler } from "./handbuch.js";
 import { PPWissen } from "./wissen.js";
 import { leseModellAusXml, neuesModdle } from "./modell-lesen.js";
+import { OrdnerFehler, ordnerNameAus, kurzbeschreibungAus, MAX_ORDNER_TIEFE, MAX_KURZBESCHREIBUNG, STANDARD_BEREICH } from "./db.js";
 
 const PROTOKOLLE = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const QUELLE = "claude-desktop";
@@ -22,7 +23,8 @@ Regeln: Rollen statt Personennamen. Nichts erfinden und nichts weglassen; Unklar
 Jede Speicherung ist eine neue Version, alte Versionen bleiben erhalten (version_wiederherstellen). Nur prozess_loeschen entfernt einen Prozess endgültig mit allen Versionen.
 Zwei Wege zum Modell: prozess_erzeugen und prozess_aendern lassen die KI der App arbeiten. modell_speichern nimmt ein Modell, das du selbst baust; lies dafür vorher anleitung_lesen.
 Vor jeder Änderung prozess_lesen. modell_speichern und prozess_aendern ordnen das Diagramm neu an. arbeitshilfen_setzen ändert nur die Angaben an Schritten und lässt die Anordnung stehen.
-Prozesse liegen in Arbeitsbereichen (arbeitsbereiche_auflisten). Neue Prozesse ohne arbeitsbereich_id landen im Bereich "Allgemein".`;
+Prozesse liegen in Arbeitsbereichen (arbeitsbereiche_auflisten). Neue Prozesse ohne arbeitsbereich_id landen im Bereich "Allgemein".
+Jeder Bereich hat ein Prozessregister: Ordner bis ${MAX_ORDNER_TIEFE} Ebenen und je Prozess eine kurzbeschreibung für die Karte (register_lesen). Die kurzbeschreibung ist nicht die Arbeitshilfe (die heißt im Modell "beschreibung"). prozess_einordnen setzt Ordner und kurzbeschreibung ohne neue Version.`;
 
 export class WerkzeugFehler extends Error {}
 
@@ -146,6 +148,29 @@ function bereichAus(db, wert) {
   return id;
 }
 
+// Ordner und Kurzbeschreibung aus den Argumenten; nur was übergeben ist, kommt mit (undefined lässt den Stand).
+// ordner_id "" oder null = oberste Ebene. bereichId: Bereich, in dem der Prozess liegt oder landet (Ordner wird gleich geprüft).
+function registerAngaben(db, args, bereichId) {
+  const angaben = {};
+  if ("ordner_id" in args) {
+    const ordnerId = textAus(args.ordner_id) || null;
+    if (ordnerId) {
+      const o = db.holeOrdner(ordnerId);
+      if (!o) throw new WerkzeugFehler(`Ordner "${ordnerId}" nicht gefunden. register_lesen zeigt die Ordner eines Bereichs.`);
+      if (bereichId && o.arbeitsbereich_id !== bereichId) throw new WerkzeugFehler(`Ordner "${o.name}" liegt in einem anderen Arbeitsbereich als der Prozess.`);
+    }
+    angaben.ordnerId = ordnerId;
+  }
+  if ("kurzbeschreibung" in args) angaben.beschreibung = kurzbeschreibungAus(args.kurzbeschreibung);
+  return angaben;
+}
+
+// Prozesszeile für Claude: kurzbeschreibung statt beschreibung, Ordner als Pfad
+function prozessZeile(p, pfade) {
+  const { beschreibung, ordner, ...rest } = p;
+  return { ...rest, kurzbeschreibung: beschreibung || "", ordner: p.ordner_id ? pfade.get(p.ordner_id) || ordner || "" : "" };
+}
+
 function aenderungKurz(vergleich) {
   if (!vergleich) return undefined;
   const { neu, geaendert, entfernt, unveraendert } = vergleich;
@@ -162,6 +187,8 @@ const VERSION = { type: "integer", minimum: 1, description: "Versionsnummer; ohn
 const BEREICH_NEU = { type: "string", description: "id aus arbeitsbereiche_auflisten; gilt nur für einen neuen Prozess, ohne Angabe \"Allgemein\"" };
 const NOTIZ = { type: "string", description: "Kurze Notiz zur Version, erscheint in der Versionsliste" };
 const VERLUSTE = { type: "boolean", description: "Nur nötig, wenn prozess_lesen Abweichungen meldet (z. B. Inhalt aufgeklappter Teilprozesse, fremde Elemente). true nimmt den Verlust in Kauf." };
+const ORDNER_ID = { type: "string", description: "id aus register_lesen; \"\" = oberste Ebene des Registers. Der Ordner muss im Arbeitsbereich des Prozesses liegen." };
+const KURZBESCHREIBUNG = { type: "string", description: `Kurzbeschreibung für die Karte im Prozessregister, höchstens ${MAX_KURZBESCHREIBUNG} Zeichen; "" löscht sie. Nicht die Arbeitshilfe.` };
 const ANGABEN_LISTE = (titel) => ({ type: "array", items: { type: "string" }, description: `${titel}, ein Eintrag je Angabe. Ersetzt die bisherige Liste; [] leert sie.` });
 
 function werkzeuge({ db, llm }) {
@@ -194,12 +221,108 @@ ${systemPrompt()}`
       run: async () => ({ arbeitsbereiche: db.listeArbeitsbereiche() })
     },
     {
+      name: "register_lesen",
+      title: "Prozessregister eines Arbeitsbereichs lesen",
+      description: `Ordner des Bereichs (höchstens ${MAX_ORDNER_TIEFE} Ebenen) mit id, Name, Eltern-Ordner und Pfad, dazu die Prozesse mit kurzbeschreibung und Ordner, wie sie im Register der App stehen.`,
+      inputSchema: { type: "object", properties: { arbeitsbereich_id: { type: "string", description: "id aus arbeitsbereiche_auflisten; ohne Angabe \"Allgemein\"" } } },
+      annotations: NUR_LESEN,
+      run: async (args) => {
+        const bereichId = bereichAus(db, args.arbeitsbereich_id) || STANDARD_BEREICH;
+        const { ordner, prozesse } = db.register(bereichId);
+        const pfade = db.ordnerPfade();
+        return {
+          arbeitsbereich_id: bereichId,
+          arbeitsbereich: db.holeArbeitsbereich(bereichId)?.name || "",
+          max_tiefe: MAX_ORDNER_TIEFE,
+          ordner: ordner.map((o) => ({ id: o.id, name: o.name, eltern_id: o.elternId || null, pfad: pfade.get(o.id) || o.name })),
+          prozesse: prozesse.map((p) => ({ id: p.id, name: p.name, kurzbeschreibung: p.beschreibung || "", ordner_id: p.ordnerId || null, ordner: p.ordnerId ? pfade.get(p.ordnerId) || "" : "" }))
+        };
+      }
+    },
+    {
+      name: "ordner_anlegen",
+      title: "Ordner im Prozessregister anlegen",
+      description: `Legt einen Ordner im Register eines Arbeitsbereichs an, auf oberster Ebene oder in einem anderen Ordner (höchstens ${MAX_ORDNER_TIEFE} Ebenen). Namen sind je Ebene eindeutig.`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "Name des Ordners, höchstens 80 Zeichen" },
+          arbeitsbereich_id: { type: "string", description: "id aus arbeitsbereiche_auflisten; ohne Angabe \"Allgemein\", bei eltern_id dessen Bereich" },
+          eltern_id: { type: "string", description: "id des übergeordneten Ordners aus register_lesen; ohne Angabe oberste Ebene" }
+        },
+        required: ["name"]
+      },
+      annotations: SCHREIBEN,
+      run: async (args) => {
+        const elternId = textAus(args.eltern_id) || null;
+        const eltern = elternId ? db.holeOrdner(elternId) : null;
+        if (elternId && !eltern) throw new WerkzeugFehler(`Ordner "${elternId}" nicht gefunden. register_lesen zeigt die Ordner eines Bereichs.`);
+        const angegeben = bereichAus(db, args.arbeitsbereich_id);
+        if (eltern && angegeben && angegeben !== eltern.arbeitsbereich_id) throw new WerkzeugFehler("eltern_id liegt in einem anderen Arbeitsbereich.");
+        const bereichId = eltern ? eltern.arbeitsbereich_id : angegeben || STANDARD_BEREICH;
+        const ordner = db.legeOrdnerAn(bereichId, { name: ordnerNameAus(args.name), elternId });
+        return { ordner: { id: ordner.id, name: ordner.name, eltern_id: ordner.elternId, pfad: db.ordnerPfade().get(ordner.id) }, arbeitsbereich_id: bereichId };
+      }
+    },
+    {
+      name: "ordner_umbenennen",
+      title: "Ordner umbenennen",
+      description: "Gibt einem Ordner im Prozessregister einen neuen Namen. Prozesse und Unterordner bleiben, wo sie sind.",
+      inputSchema: { type: "object", properties: { ordner_id: { type: "string", description: "id aus register_lesen" }, name: { type: "string", description: "Neuer Name, höchstens 80 Zeichen" } }, required: ["ordner_id", "name"] },
+      annotations: { ...SCHREIBEN, idempotentHint: true },
+      run: async (args) => {
+        const o = db.holeOrdner(textAus(args.ordner_id));
+        if (!o) throw new WerkzeugFehler(`Ordner "${textAus(args.ordner_id)}" nicht gefunden.`);
+        const ordner = db.benenneOrdnerUm(o.arbeitsbereich_id, o.id, ordnerNameAus(args.name));
+        return { ordner: { id: ordner.id, name: ordner.name, eltern_id: ordner.elternId || null, pfad: db.ordnerPfade().get(ordner.id) } };
+      }
+    },
+    {
+      name: "ordner_loeschen",
+      title: "Leeren Ordner löschen",
+      description: "Löscht einen Ordner im Prozessregister, aber nur, wenn er leer ist (keine Unterordner, keine Prozesse). Prozesse vorher mit prozess_einordnen woanders hinlegen. Nur auf ausdrücklichen Wunsch verwenden.",
+      inputSchema: { type: "object", properties: { ordner_id: { type: "string", description: "id aus register_lesen" } }, required: ["ordner_id"] },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      run: async (args) => {
+        const o = db.holeOrdner(textAus(args.ordner_id));
+        if (!o) throw new WerkzeugFehler(`Ordner "${textAus(args.ordner_id)}" nicht gefunden.`);
+        const pfad = db.ordnerPfade().get(o.id);
+        db.loescheOrdner(o.arbeitsbereich_id, o.id);
+        return { geloescht: true, ordner_id: o.id, pfad };
+      }
+    },
+    {
+      name: "prozess_einordnen",
+      title: "Prozess einordnen und kurz beschreiben",
+      description: "Legt einen Prozess in einen Ordner seines Arbeitsbereichs und/oder setzt seine kurzbeschreibung für die Karte im Register. Ändert das Modell nicht und legt keine neue Version an. Nur übergebene Felder ändern sich.",
+      inputSchema: { type: "object", properties: { prozess_id: PROZESS_ID, ordner_id: ORDNER_ID, kurzbeschreibung: KURZBESCHREIBUNG }, required: ["prozess_id"] },
+      annotations: { ...SCHREIBEN, idempotentHint: true },
+      run: async (args) => {
+        const prozess = db.holeProzess(textAus(args.prozess_id));
+        if (!prozess) throw new WerkzeugFehler(`Prozess "${textAus(args.prozess_id)}" nicht gefunden. prozesse_auflisten zeigt alle Prozesse.`);
+        const angaben = registerAngaben(db, args, prozess.arbeitsbereich_id);
+        if (!("ordnerId" in angaben) && !("beschreibung" in angaben)) throw new WerkzeugFehler("Bitte ordner_id oder kurzbeschreibung angeben.");
+        db.ordneProzessEin(prozess.id, angaben);
+        const nachher = db.holeProzess(prozess.id);
+        return {
+          prozess_id: prozess.id,
+          name: prozess.name,
+          ordner_id: nachher.ordner_id || null,
+          ordner: nachher.ordner_id ? db.ordnerPfade().get(nachher.ordner_id) || "" : "",
+          kurzbeschreibung: nachher.beschreibung || ""
+        };
+      }
+    },
+    {
       name: "prozesse_auflisten",
       title: "Prozesse auflisten",
-      description: "Gespeicherte Prozesse mit id, Name, Arbeitsbereich, neuester Versionsnummer und Zeitpunkten, zuletzt geänderte zuerst. Mit arbeitsbereich_id nur die Prozesse dieses Bereichs.",
+      description: "Gespeicherte Prozesse mit id, Name, kurzbeschreibung, Arbeitsbereich, Ordner (als Pfad), neuester Versionsnummer und Zeitpunkten, zuletzt geänderte zuerst. Mit arbeitsbereich_id nur die Prozesse dieses Bereichs.",
       inputSchema: { type: "object", properties: { arbeitsbereich_id: { type: "string", description: "id aus arbeitsbereiche_auflisten; ohne Angabe alle Prozesse" } } },
       annotations: NUR_LESEN,
-      run: async (args) => ({ prozesse: db.listeProzesse({ arbeitsbereichId: bereichAus(db, args.arbeitsbereich_id) }) })
+      run: async (args) => {
+        const pfade = db.ordnerPfade();
+        return { prozesse: db.listeProzesse({ arbeitsbereichId: bereichAus(db, args.arbeitsbereich_id) }).map((p) => prozessZeile(p, pfade)) };
+      }
     },
     {
       name: "prozess_lesen",
@@ -220,6 +343,9 @@ ${systemPrompt()}`
           name: prozess.name,
           arbeitsbereich_id: prozess.arbeitsbereich_id,
           arbeitsbereich: db.holeArbeitsbereich(prozess.arbeitsbereich_id)?.name || "",
+          ordner_id: prozess.ordner_id || null,
+          ordner: prozess.ordner_id ? db.ordnerPfade().get(prozess.ordner_id) || "" : "",
+          kurzbeschreibung: prozess.beschreibung || "",
           version: stand.version,
           neueste_version: prozess.aktuell?.version ?? stand.version,
           gespeichert: stand.erstellt,
@@ -244,7 +370,9 @@ ${systemPrompt()}`
           text: { type: "string", description: `Prozessbeschreibung in normaler Sprache, 20 bis ${config.maxTextLength} Zeichen` },
           prozessname: { type: "string", description: "Name des Prozesses; ohne Angabe benennt die KI ihn" },
           ki_modell: { type: "string", description: "id aus ki_modelle_auflisten; ohne Angabe das Standardmodell der App" },
-          arbeitsbereich_id: BEREICH_NEU
+          arbeitsbereich_id: BEREICH_NEU,
+          ordner_id: ORDNER_ID,
+          kurzbeschreibung: KURZBESCHREIBUNG
         },
         required: ["text"]
       },
@@ -256,6 +384,8 @@ ${systemPrompt()}`
         if (text.length > config.maxTextLength) throw new WerkzeugFehler(`Die Prozessbeschreibung ist zu lang (höchstens ${config.maxTextLength} Zeichen).`);
         const model = waehleKiModell(args.ki_modell);
         const arbeitsbereichId = bereichAus(db, args.arbeitsbereich_id);
+        // Vor dem KI-Aufruf prüfen, damit nicht eine Minute umsonst gerechnet wird
+        const register = registerAngaben(db, args, arbeitsbereichId || STANDARD_BEREICH);
         const beginn = Date.now();
         const ergebnis = await erzeugeModell({ text, prozessname, model, ...llmOption });
         const name = prozessname || ergebnis.prozessname || "Neuer Prozess";
@@ -263,6 +393,7 @@ ${systemPrompt()}`
           prozessId: null,
           name,
           arbeitsbereichId,
+          ...register,
           bpmnXml: ergebnis.xml,
           quelltext: text,
           kiModell: model.id,
@@ -343,6 +474,8 @@ ${systemPrompt()}`
           prozess_id: { type: "string", description: "Bestehender Prozess; ohne Angabe wird ein neuer angelegt" },
           name: { type: "string", description: "Name des Prozesses in der Liste; ohne Angabe bleibt der bisherige bzw. gilt prozessname" },
           arbeitsbereich_id: BEREICH_NEU,
+          ordner_id: { ...ORDNER_ID, description: `${ORDNER_ID.description} Ohne Angabe bleibt der bisherige Ordner.` },
+          kurzbeschreibung: { ...KURZBESCHREIBUNG, description: `${KURZBESCHREIBUNG.description} Ohne Angabe bleibt die bisherige.` },
           notiz: NOTIZ,
           nur_pruefen: { type: "boolean", description: "true: nur prüfen und Unterschiede zeigen, nichts speichern" },
           verluste_akzeptieren: VERLUSTE
@@ -363,6 +496,7 @@ ${systemPrompt()}`
             vorher.modell = normalisiereModell(alt).modell;
           }
         }
+        const register = registerAngaben(db, args, vorher ? vorher.prozess.arbeitsbereich_id : arbeitsbereichId || STANDARD_BEREICH);
         const ergebnis = bauenAusJson(roh);
         if (ergebnis.modell.elemente.length === 0) throw new WerkzeugFehler("Kein Element des Modells ist gültig.");
         const pruefung = pruefungAus(ergebnis);
@@ -373,6 +507,7 @@ ${systemPrompt()}`
           prozessId: vorher?.prozess.id || null,
           name: textAus(args.name) || vorher?.prozess.name || ergebnis.modell.prozessname,
           arbeitsbereichId,
+          ...register,
           bpmnXml: zuXml(ergebnis.modell),
           quelltext: vorher?.stand.quelltext || "",
           kiModell: QUELLE,
@@ -458,7 +593,15 @@ ${systemPrompt()}`
       description: "Speichert ein BPMN-2.0-XML unverändert, etwa aus einem anderen Werkzeug oder von Hand bearbeitet: ohne prozess_id als neuen Prozess, sonst als neue Version. Meldet, was nicht zum Basis-Level gehört.",
       inputSchema: {
         type: "object",
-        properties: { bpmn_xml: { type: "string", description: "Vollständiges BPMN-2.0-XML" }, prozess_id: { type: "string", description: "Bestehender Prozess; ohne Angabe ein neuer" }, name: { type: "string" }, arbeitsbereich_id: BEREICH_NEU, notiz: NOTIZ },
+        properties: {
+          bpmn_xml: { type: "string", description: "Vollständiges BPMN-2.0-XML" },
+          prozess_id: { type: "string", description: "Bestehender Prozess; ohne Angabe ein neuer" },
+          name: { type: "string" },
+          arbeitsbereich_id: BEREICH_NEU,
+          ordner_id: { ...ORDNER_ID, description: `${ORDNER_ID.description} Ohne Angabe bleibt der bisherige Ordner.` },
+          kurzbeschreibung: { ...KURZBESCHREIBUNG, description: `${KURZBESCHREIBUNG.description} Ohne Angabe bleibt die bisherige.` },
+          notiz: NOTIZ
+        },
         required: ["bpmn_xml"]
       },
       annotations: SCHREIBEN,
@@ -473,10 +616,12 @@ ${systemPrompt()}`
         }
         if (!gelesen.modell) throw new WerkzeugFehler("Im XML ist kein Prozess enthalten.");
         const vorher = textAus(args.prozess_id) ? ladeStand(db, args.prozess_id) : null;
+        const register = registerAngaben(db, args, vorher ? vorher.prozess.arbeitsbereich_id : arbeitsbereichId || STANDARD_BEREICH);
         const gespeichert = db.speichereVersion({
           prozessId: vorher?.prozess.id || null,
           name: textAus(args.name) || vorher?.prozess.name || gelesen.modell.prozessname || "Neuer Prozess",
           arbeitsbereichId,
+          ...register,
           bpmnXml,
           quelltext: vorher?.stand.quelltext || "",
           notiz: textAus(args.notiz) || "XML über Claude Desktop gespeichert"
@@ -559,7 +704,7 @@ async function rufeWerkzeug(werkzeug, args, kontext) {
     const text = typeof ergebnis === "string" ? ergebnis : JSON.stringify(ergebnis, null, 2);
     return { content: [{ type: "text", text }], isError: false };
   } catch (error) {
-    const bekannt = error instanceof WerkzeugFehler || error instanceof LlmError;
+    const bekannt = error instanceof WerkzeugFehler || error instanceof LlmError || error instanceof OrdnerFehler;
     if (!bekannt) console.error(`MCP-Werkzeug ${werkzeug.name} fehlgeschlagen:`, error);
     return { content: [{ type: "text", text: bekannt ? error.message : `Unerwarteter Fehler: ${error.message}` }], isError: true };
   }

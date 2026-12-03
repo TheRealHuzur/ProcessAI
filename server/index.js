@@ -2,7 +2,7 @@
 import path from "node:path";
 import express from "express";
 import { config, findModel, verfuegbareModelle, findChatModel, verfuegbareChatModelle, ROOT_DIR } from "./config.js";
-import { oeffneDatenbank, OrdnerFehler, MAX_ORDNER_NAME, MAX_KURZBESCHREIBUNG } from "./db.js";
+import { oeffneDatenbank, OrdnerFehler, ordnerNameAus, kurzbeschreibungAus } from "./db.js";
 import { anmelden, abmelden, angemeldetesKonto, nurAngemeldet } from "./auth.js";
 import { erzeugeModell, aendereModell } from "./pipeline.js";
 import { LlmError } from "./llm.js";
@@ -178,7 +178,7 @@ export function erstelleApp({ db, llm, sprache = verschrifte } = {}) {
     if (!bereich) return;
     try {
       const body = req.body || {};
-      const ordner = db.legeOrdnerAn(bereich.id, { name: ordnerName(body.name), elternId: body.elternId ? String(body.elternId) : null });
+      const ordner = db.legeOrdnerAn(bereich.id, { name: ordnerNameAus(body.name), elternId: body.elternId ? String(body.elternId) : null });
       res.status(201).json({ ordner });
     } catch (error) {
       ordnerFehler(res, error, "Ordner anlegen");
@@ -189,7 +189,7 @@ export function erstelleApp({ db, llm, sprache = verschrifte } = {}) {
     const bereich = bereichOder404(req, res);
     if (!bereich) return;
     try {
-      res.json({ ordner: db.benenneOrdnerUm(bereich.id, req.params.ordnerId, ordnerName((req.body || {}).name)) });
+      res.json({ ordner: db.benenneOrdnerUm(bereich.id, req.params.ordnerId, ordnerNameAus((req.body || {}).name)) });
     } catch (error) {
       ordnerFehler(res, error, "Ordner umbenennen");
     }
@@ -227,13 +227,10 @@ export function erstelleApp({ db, llm, sprache = verschrifte } = {}) {
       return res.status(400).json({ fehler: "Den gewählten Arbeitsbereich gibt es nicht mehr. Bitte neu wählen." });
     }
     // Ordner und Kurzbeschreibung nur, wenn mitgeschickt; sonst bleibt der bisherige Stand
-    const beschreibung = "beschreibung" in body ? kurzbeschreibung(body.beschreibung) : undefined;
-    if (beschreibung !== undefined && beschreibung.length > MAX_KURZBESCHREIBUNG) {
-      return res.status(400).json({ fehler: `Die Kurzbeschreibung ist zu lang (höchstens ${MAX_KURZBESCHREIBUNG} Zeichen).` });
-    }
     const ordnerId = "ordnerId" in body ? (body.ordnerId ? String(body.ordnerId) : null) : undefined;
     let gespeichert;
     try {
+      const beschreibung = "beschreibung" in body ? kurzbeschreibungAus(body.beschreibung) : undefined;
       gespeichert = db.speichereVersion({
         prozessId: body.prozessId ? String(body.prozessId) : null,
         name: String(body.name || "").trim() || "Neuer Prozess",
@@ -353,19 +350,6 @@ const MAX_BEREICH_NAME = 60;
 function bereichsName(wert) {
   const name = String(wert || "").replace(/\s+/g, " ").trim();
   return name.length > 0 && name.length <= MAX_BEREICH_NAME ? name : "";
-}
-
-// Bereinigter Ordnername; leer oder zu lang ergibt einen OrdnerFehler
-function ordnerName(wert) {
-  const name = String(wert ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
-  if (!name) throw new OrdnerFehler("Bitte einen Namen für den Ordner eingeben.");
-  if (name.length > MAX_ORDNER_NAME) throw new OrdnerFehler(`Der Name ist zu lang (höchstens ${MAX_ORDNER_NAME} Zeichen).`);
-  return name;
-}
-
-// Kurzbeschreibung für die Karte: Zeilenumbrüche bleiben, sonst keine Steuerzeichen
-function kurzbeschreibung(wert) {
-  return String(wert ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 function ordnerFehler(res, error, was) {

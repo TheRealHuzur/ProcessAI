@@ -35,7 +35,7 @@ Jeder Prozess gehört zu genau einem Arbeitsbereich. Die Migration legt „Allge
 
 ### ordner (gebaut 03.12.2026, Migration 4)
 
-Prozessregister wie im Portal-Modul Modellierung, aber je Arbeitsbereich: frei benannte Ordner, höchstens 3 Ebenen. Namen sind je Bereich und Ebene eindeutig (ohne Rücksicht auf Groß- und Kleinschreibung), höchstens 80 Zeichen. Löschen nur leerer Ordner. Ordner und Kurzbeschreibung speichert die App mit der nächsten Version; fehlen sie im Aufruf (MCP), bleibt der bisherige Stand. Verschieben in einen anderen Bereich setzt `ordner_id` auf NULL.
+Prozessregister wie im Portal-Modul Modellierung, aber je Arbeitsbereich: frei benannte Ordner, höchstens 3 Ebenen. Namen sind je Bereich und Ebene eindeutig (ohne Rücksicht auf Groß- und Kleinschreibung), höchstens 80 Zeichen. Löschen nur leerer Ordner. Ordner und Kurzbeschreibung speichert die App mit der nächsten Version; fehlen sie im Aufruf, bleibt der bisherige Stand. Über MCP setzt `prozess_einordnen` beides ohne neue Version (dort heißt das Feld `kurzbeschreibung`, weil `beschreibung` im Modell-JSON die Arbeitshilfe ist). Verschieben in einen anderen Bereich setzt `ordner_id` auf NULL.
 
 | Spalte | Typ | Bedeutung |
 |---|---|---|

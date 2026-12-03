@@ -106,6 +106,21 @@ export class OrdnerFehler extends Error {
   }
 }
 
+// Bereinigter Ordnername; leer oder zu lang ergibt einen OrdnerFehler
+export function ordnerNameAus(wert) {
+  const name = String(wert ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  if (!name) throw new OrdnerFehler("Bitte einen Namen für den Ordner eingeben.");
+  if (name.length > MAX_ORDNER_NAME) throw new OrdnerFehler(`Der Name ist zu lang (höchstens ${MAX_ORDNER_NAME} Zeichen).`);
+  return name;
+}
+
+// Kurzbeschreibung für die Karte: Zeilenumbrüche bleiben, sonst keine Steuerzeichen; zu lang ergibt einen OrdnerFehler
+export function kurzbeschreibungAus(wert) {
+  const text = String(wert ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").replace(/\n{3,}/g, "\n\n").trim();
+  if (text.length > MAX_KURZBESCHREIBUNG) throw new OrdnerFehler(`Die Kurzbeschreibung ist zu lang (höchstens ${MAX_KURZBESCHREIBUNG} Zeichen).`);
+  return text;
+}
+
 function jetzt() {
   return new Date().toISOString();
 }
@@ -146,6 +161,7 @@ function createRepository(db) {
     ordnerLoeschen: db.prepare("DELETE FROM ordner WHERE id = ?"),
     prozessEinordnen: db.prepare("UPDATE prozesse SET ordner_id = ? WHERE id = ?"),
     prozessBeschreiben: db.prepare("UPDATE prozesse SET beschreibung = ? WHERE id = ?"),
+    ordnerAlle: db.prepare("SELECT id, arbeitsbereich_id, eltern_id, name FROM ordner"),
     prozess: db.prepare("SELECT * FROM prozesse WHERE id = ?"),
     letzteVersion: db.prepare("SELECT * FROM prozess_versionen WHERE prozess_id = ? ORDER BY version DESC LIMIT 1"),
     version: db.prepare("SELECT * FROM prozess_versionen WHERE prozess_id = ? AND version = ?"),
@@ -274,6 +290,43 @@ function createRepository(db) {
         prozesse: stmts.prozesseRegister.all(arbeitsbereichId),
         maxTiefe: MAX_ORDNER_TIEFE
       };
+    },
+
+    holeOrdner(id) {
+      return stmts.einOrdner.get(String(id || "")) || null;
+    },
+
+    // Pfad je Ordner-id, z. B. "Bauamt / Anträge"
+    ordnerPfade() {
+      const alle = new Map(stmts.ordnerAlle.all().map((o) => [o.id, o]));
+      const pfade = new Map();
+      for (const o of alle.values()) {
+        const teile = [];
+        for (let x = o, n = 0; x && n <= MAX_ORDNER_TIEFE; x = alle.get(x.eltern_id), n += 1) teile.unshift(x.name);
+        pfade.set(o.id, teile.join(" / "));
+      }
+      return pfade;
+    },
+
+    // Ordner und/oder Kurzbeschreibung eines Prozesses setzen, ohne neue Version (wie das Verschieben in einen Bereich).
+    // undefined lässt den Wert, ordnerId null = oberste Ebene. false, wenn es den Prozess nicht gibt.
+    ordneProzessEin(prozessId, { ordnerId, beschreibung }) {
+      const prozess = stmts.prozess.get(prozessId);
+      if (!prozess) return false;
+      if (ordnerId) {
+        const o = stmts.einOrdner.get(ordnerId);
+        if (!o || o.arbeitsbereich_id !== prozess.arbeitsbereich_id) throw new OrdnerFehler("Den Ordner gibt es im Arbeitsbereich des Prozesses nicht.", 400);
+      }
+      db.exec("BEGIN");
+      try {
+        if (ordnerId !== undefined) stmts.prozessEinordnen.run(ordnerId || null, prozessId);
+        if (beschreibung !== undefined) stmts.prozessBeschreiben.run(beschreibung, prozessId);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      return true;
     },
 
     legeOrdnerAn(arbeitsbereichId, { name, elternId = null }) {
