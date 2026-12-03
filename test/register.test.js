@@ -217,7 +217,7 @@ test("MCP: neue Werkzeuge stehen in der Liste", async () => {
     body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })
   });
   const namen = (await res.json()).result.tools.map((t) => t.name);
-  for (const name of ["register_lesen", "ordner_anlegen", "ordner_umbenennen", "ordner_loeschen", "prozess_einordnen"]) assert.ok(namen.includes(name), name);
+  for (const name of ["register_lesen", "ordner_anlegen", "ordner_umbenennen", "ordner_loeschen", "prozess_einordnen", "arbeitsbereich_anlegen", "arbeitsbereich_umbenennen", "prozess_verschieben"]) assert.ok(namen.includes(name), name);
 });
 
 test("MCP: Ordner anlegen, umbenennen, Register lesen mit Pfaden", async () => {
@@ -322,4 +322,52 @@ test("MCP: Ordner nur leer löschen", async () => {
   assert.equal(weg.geloescht, true);
   assert.equal(weg.pfad, "Wegwerfen");
   assert.match((await mcp("ordner_loeschen", { ordner_id: leer.id })).fehler, /nicht gefunden/);
+});
+
+// ---------- MCP: Arbeitsbereiche anlegen, umbenennen, Prozesse verschieben ----------
+
+test("MCP: Arbeitsbereich anlegen und umbenennen", async () => {
+  const neu = await mcp("arbeitsbereich_anlegen", { name: "  Bauamt   Nord " });
+  assert.equal(neu.arbeitsbereich.name, "Bauamt Nord");
+  assert.ok((await mcp("arbeitsbereiche_auflisten")).arbeitsbereiche.some((b) => b.id === neu.arbeitsbereich.id && b.prozesse === 0));
+  assert.match((await mcp("arbeitsbereich_anlegen", { name: "bauamt nord" })).fehler, /gibt es schon/);
+  assert.match((await mcp("arbeitsbereich_anlegen", { name: "   " })).fehler, /höchstens 60 Zeichen/);
+  assert.match((await mcp("arbeitsbereich_anlegen", { name: "x".repeat(61) })).fehler, /höchstens 60 Zeichen/);
+
+  const um = await mcp("arbeitsbereich_umbenennen", { arbeitsbereich_id: neu.arbeitsbereich.id, name: "Bauamt Süd" });
+  assert.deepEqual(um.arbeitsbereich, { id: neu.arbeitsbereich.id, name: "Bauamt Süd" });
+  assert.equal((await mcp("arbeitsbereich_umbenennen", { arbeitsbereich_id: neu.arbeitsbereich.id, name: "bauamt süd" })).arbeitsbereich.name, "bauamt süd", "eigener Name in anderer Schreibung");
+  assert.match((await mcp("arbeitsbereich_umbenennen", { arbeitsbereich_id: neu.arbeitsbereich.id, name: "Allgemein" })).fehler, /gibt es schon/);
+  assert.match((await mcp("arbeitsbereich_umbenennen", { arbeitsbereich_id: "gibt-es-nicht", name: "X" })).fehler, /nicht gefunden/);
+});
+
+test("MCP: prozess_verschieben legt den Prozess in einen anderen Bereich, auf Wunsch gleich in einen Ordner", async () => {
+  const ziel = (await mcp("arbeitsbereich_anlegen", { name: "Verschiebeziel" })).arbeitsbereich;
+  const zielOrdner = (await mcp("ordner_anlegen", { name: "Eingang", arbeitsbereich_id: ziel.id })).ordner;
+  const quellOrdner = (await mcp("ordner_anlegen", { name: "Quelle" })).ordner;
+  const p = (await api("/api/prozesse", { method: "POST", body: { name: "Wanderer", beschreibung: "Bleibt", ordnerId: quellOrdner.id, arbeitsbereichId: STANDARD_BEREICH, bpmnXml: xml } })).json;
+
+  // Fehler ändern nichts
+  assert.match((await mcp("prozess_verschieben", { prozess_id: p.id, arbeitsbereich_id: ziel.id, ordner_id: quellOrdner.id })).fehler, /anderen Arbeitsbereich/);
+  assert.match((await mcp("prozess_verschieben", { prozess_id: p.id, arbeitsbereich_id: "gibt-es-nicht" })).fehler, /nicht gefunden/);
+  assert.match((await mcp("prozess_verschieben", { prozess_id: p.id, arbeitsbereich_id: STANDARD_BEREICH })).fehler, /schon im Arbeitsbereich/);
+  assert.match((await mcp("prozess_verschieben", { prozess_id: "gibt-es-nicht", arbeitsbereich_id: ziel.id })).fehler, /nicht gefunden/);
+  let gelesen = await mcp("prozess_lesen", { prozess_id: p.id });
+  assert.equal(gelesen.arbeitsbereich_id, STANDARD_BEREICH);
+  assert.equal(gelesen.ordner_id, quellOrdner.id);
+
+  const weg = await mcp("prozess_verschieben", { prozess_id: p.id, arbeitsbereich_id: ziel.id, ordner_id: zielOrdner.id });
+  assert.equal(weg.von_arbeitsbereich, "Allgemein");
+  assert.equal(weg.arbeitsbereich, "Verschiebeziel");
+  assert.equal(weg.ordner, "Eingang");
+  gelesen = await mcp("prozess_lesen", { prozess_id: p.id });
+  assert.equal(gelesen.arbeitsbereich_id, ziel.id);
+  assert.equal(gelesen.ordner_id, zielOrdner.id);
+  assert.equal(gelesen.kurzbeschreibung, "Bleibt");
+  assert.equal(gelesen.neueste_version, 1, "keine neue Version");
+
+  // Zurück ohne Ordner: oberste Ebene
+  const zurueck = await mcp("prozess_verschieben", { prozess_id: p.id, arbeitsbereich_id: STANDARD_BEREICH });
+  assert.equal(zurueck.ordner_id, null);
+  assert.equal((await mcp("prozess_lesen", { prozess_id: p.id })).ordner_id, null);
 });

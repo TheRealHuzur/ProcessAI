@@ -12,7 +12,7 @@ import { LlmError } from "./llm.js";
 import { erzeugeHandbuch, HandbuchFehler } from "./handbuch.js";
 import { PPWissen } from "./wissen.js";
 import { leseModellAusXml, neuesModdle } from "./modell-lesen.js";
-import { OrdnerFehler, ordnerNameAus, kurzbeschreibungAus, MAX_ORDNER_TIEFE, MAX_KURZBESCHREIBUNG, STANDARD_BEREICH } from "./db.js";
+import { OrdnerFehler, ordnerNameAus, kurzbeschreibungAus, bereichsName, MAX_BEREICH_NAME, MAX_ORDNER_TIEFE, MAX_KURZBESCHREIBUNG, STANDARD_BEREICH } from "./db.js";
 
 const PROTOKOLLE = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const QUELLE = "claude-desktop";
@@ -23,7 +23,7 @@ Regeln: Rollen statt Personennamen. Nichts erfinden und nichts weglassen; Unklar
 Jede Speicherung ist eine neue Version, alte Versionen bleiben erhalten (version_wiederherstellen). Nur prozess_loeschen entfernt einen Prozess endgültig mit allen Versionen.
 Zwei Wege zum Modell: prozess_erzeugen und prozess_aendern lassen die KI der App arbeiten. modell_speichern nimmt ein Modell, das du selbst baust; lies dafür vorher anleitung_lesen.
 Vor jeder Änderung prozess_lesen. modell_speichern und prozess_aendern ordnen das Diagramm neu an. arbeitshilfen_setzen ändert nur die Angaben an Schritten und lässt die Anordnung stehen.
-Prozesse liegen in Arbeitsbereichen (arbeitsbereiche_auflisten). Neue Prozesse ohne arbeitsbereich_id landen im Bereich "Allgemein".
+Prozesse liegen in Arbeitsbereichen (arbeitsbereiche_auflisten, arbeitsbereich_anlegen). Neue Prozesse ohne arbeitsbereich_id landen im Bereich "Allgemein"; prozess_verschieben legt einen Prozess in einen anderen Bereich.
 Jeder Bereich hat ein Prozessregister: Ordner bis ${MAX_ORDNER_TIEFE} Ebenen und je Prozess eine kurzbeschreibung für die Karte (register_lesen). Die kurzbeschreibung ist nicht die Arbeitshilfe (die heißt im Modell "beschreibung"). prozess_einordnen setzt Ordner und kurzbeschreibung ohne neue Version.`;
 
 export class WerkzeugFehler extends Error {}
@@ -148,6 +148,13 @@ function bereichAus(db, wert) {
   return id;
 }
 
+// Bereinigter Name für einen Arbeitsbereich; leer oder zu lang ist ein Fehler
+function bereichName(wert) {
+  const name = bereichsName(wert);
+  if (!name) throw new WerkzeugFehler(`Bitte einen Namen mit höchstens ${MAX_BEREICH_NAME} Zeichen angeben.`);
+  return name;
+}
+
 // Ordner und Kurzbeschreibung aus den Argumenten; nur was übergeben ist, kommt mit (undefined lässt den Stand).
 // ordner_id "" oder null = oberste Ebene. bereichId: Bereich, in dem der Prozess liegt oder landet (Ordner wird gleich geprüft).
 function registerAngaben(db, args, bereichId) {
@@ -219,6 +226,38 @@ ${systemPrompt()}`
       inputSchema: { type: "object", properties: {} },
       annotations: NUR_LESEN,
       run: async () => ({ arbeitsbereiche: db.listeArbeitsbereiche() })
+    },
+    {
+      name: "arbeitsbereich_anlegen",
+      title: "Arbeitsbereich anlegen",
+      description: `Legt einen neuen, leeren Arbeitsbereich mit eigenem Prozessregister an. Namen sind eindeutig (ohne Rücksicht auf Groß- und Kleinschreibung), höchstens ${MAX_BEREICH_NAME} Zeichen. Prozesse kommen mit prozess_verschieben oder beim Anlegen (arbeitsbereich_id) hinein.`,
+      inputSchema: { type: "object", properties: { name: { type: "string", description: `Name des Bereichs, höchstens ${MAX_BEREICH_NAME} Zeichen` } }, required: ["name"] },
+      annotations: SCHREIBEN,
+      run: async (args) => {
+        const name = bereichName(args.name);
+        const bereich = db.legeArbeitsbereichAn(name);
+        if (!bereich) throw new WerkzeugFehler(`Den Arbeitsbereich "${name}" gibt es schon. arbeitsbereiche_auflisten zeigt seine id.`);
+        return { arbeitsbereich: { id: bereich.id, name: bereich.name } };
+      }
+    },
+    {
+      name: "arbeitsbereich_umbenennen",
+      title: "Arbeitsbereich umbenennen",
+      description: "Gibt einem Arbeitsbereich einen neuen Namen. Prozesse und Ordner bleiben, wo sie sind; die id bleibt gleich.",
+      inputSchema: {
+        type: "object",
+        properties: { arbeitsbereich_id: { type: "string", description: "id aus arbeitsbereiche_auflisten" }, name: { type: "string", description: `Neuer Name, höchstens ${MAX_BEREICH_NAME} Zeichen` } },
+        required: ["arbeitsbereich_id", "name"]
+      },
+      annotations: { ...SCHREIBEN, idempotentHint: true },
+      run: async (args) => {
+        const id = bereichAus(db, args.arbeitsbereich_id);
+        if (!id) throw new WerkzeugFehler("Bitte arbeitsbereich_id angeben.");
+        const name = bereichName(args.name);
+        const ergebnis = db.benenneArbeitsbereichUm(id, name);
+        if (ergebnis === "doppelt") throw new WerkzeugFehler(`Den Arbeitsbereich "${name}" gibt es schon.`);
+        return { arbeitsbereich: { id: ergebnis.id, name: ergebnis.name } };
+      }
     },
     {
       name: "register_lesen",
@@ -310,6 +349,44 @@ ${systemPrompt()}`
           ordner_id: nachher.ordner_id || null,
           ordner: nachher.ordner_id ? db.ordnerPfade().get(nachher.ordner_id) || "" : "",
           kurzbeschreibung: nachher.beschreibung || ""
+        };
+      }
+    },
+    {
+      name: "prozess_verschieben",
+      title: "Prozess in einen anderen Arbeitsbereich verschieben",
+      description: "Legt einen Prozess in einen anderen Arbeitsbereich. Dort liegt er auf der obersten Ebene des Registers, mit ordner_id gleich in einem Ordner des Zielbereichs. Modell, Versionen, Kommentare und kurzbeschreibung bleiben; es entsteht keine neue Version.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          prozess_id: PROZESS_ID,
+          arbeitsbereich_id: { type: "string", description: "id des Zielbereichs aus arbeitsbereiche_auflisten" },
+          ordner_id: { type: "string", description: "id eines Ordners im Zielbereich aus register_lesen; ohne Angabe oberste Ebene" }
+        },
+        required: ["prozess_id", "arbeitsbereich_id"]
+      },
+      annotations: { ...SCHREIBEN, idempotentHint: true },
+      run: async (args) => {
+        const prozess = db.holeProzess(textAus(args.prozess_id));
+        if (!prozess) throw new WerkzeugFehler(`Prozess "${textAus(args.prozess_id)}" nicht gefunden. prozesse_auflisten zeigt alle Prozesse.`);
+        const zielId = bereichAus(db, args.arbeitsbereich_id);
+        if (!zielId) throw new WerkzeugFehler("Bitte arbeitsbereich_id angeben.");
+        if (zielId === prozess.arbeitsbereich_id) {
+          throw new WerkzeugFehler(`Der Prozess liegt schon im Arbeitsbereich "${db.holeArbeitsbereich(zielId).name}". Für einen anderen Ordner im selben Bereich prozess_einordnen verwenden.`);
+        }
+        // Zielordner vor dem Verschieben prüfen, damit bei einem Fehler nichts geändert ist
+        const { ordnerId = null } = registerAngaben(db, { ordner_id: args.ordner_id }, zielId);
+        const von = db.holeArbeitsbereich(prozess.arbeitsbereich_id)?.name || "";
+        db.verschiebeProzess(prozess.id, zielId);
+        if (ordnerId) db.ordneProzessEin(prozess.id, { ordnerId });
+        return {
+          prozess_id: prozess.id,
+          name: prozess.name,
+          von_arbeitsbereich: von,
+          arbeitsbereich_id: zielId,
+          arbeitsbereich: db.holeArbeitsbereich(zielId).name,
+          ordner_id: ordnerId,
+          ordner: ordnerId ? db.ordnerPfade().get(ordnerId) || "" : ""
         };
       }
     },

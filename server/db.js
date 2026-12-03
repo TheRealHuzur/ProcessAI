@@ -98,6 +98,14 @@ export function oeffneDatenbank(dataDir) {
   return createRepository(db);
 }
 
+export const MAX_BEREICH_NAME = 60;
+
+// Bereinigter Name eines Arbeitsbereichs oder "" bei leerem oder zu langem Namen (App und MCP)
+export function bereichsName(wert) {
+  const name = String(wert || "").replace(/\s+/g, " ").trim();
+  return name.length > 0 && name.length <= MAX_BEREICH_NAME ? name : "";
+}
+
 // Fehler im Prozessregister mit HTTP-Status für die Antwort
 export class OrdnerFehler extends Error {
   constructor(message, status = 400) {

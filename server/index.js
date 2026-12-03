@@ -2,7 +2,7 @@
 import path from "node:path";
 import express from "express";
 import { config, findModel, verfuegbareModelle, findChatModel, verfuegbareChatModelle, ROOT_DIR } from "./config.js";
-import { oeffneDatenbank, OrdnerFehler, ordnerNameAus, kurzbeschreibungAus } from "./db.js";
+import { oeffneDatenbank, OrdnerFehler, ordnerNameAus, kurzbeschreibungAus, bereichsName, MAX_BEREICH_NAME } from "./db.js";
 import { anmelden, abmelden, angemeldetesKonto, nurAngemeldet } from "./auth.js";
 import { erzeugeModell, aendereModell } from "./pipeline.js";
 import { LlmError } from "./llm.js";
@@ -342,14 +342,6 @@ export function erstelleApp({ db, llm, sprache = verschrifte } = {}) {
   app.use((req, res) => res.status(404).sendFile(path.join(ROOT_DIR, "public", "index.html")));
 
   return app;
-}
-
-const MAX_BEREICH_NAME = 60;
-
-// Bereinigter Name eines Arbeitsbereichs oder "" bei leerem oder zu langem Namen
-function bereichsName(wert) {
-  const name = String(wert || "").replace(/\s+/g, " ").trim();
-  return name.length > 0 && name.length <= MAX_BEREICH_NAME ? name : "";
 }
 
 function ordnerFehler(res, error, was) {
