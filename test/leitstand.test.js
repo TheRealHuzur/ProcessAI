@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 process.env.APP_PASSWORD = "geheim";
 process.env.MCP_TOKEN = "test-token";
+process.env.LEITSTAND_LESETOKEN = "lese-token";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const beispiel = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "examples", "antrag-beispielmodell.json"), "utf8"));
@@ -16,6 +17,7 @@ const beispiel = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "examples
 const { erstelleApp } = await import("../server/index.js");
 const { oeffneDatenbank, MIGRATIONEN } = await import("../server/db.js");
 const { berlinerTag } = await import("../server/leitstand.js");
+const { config } = await import("../server/config.js");
 
 // Fristen weit weg vom Testdatum, damit die Tests an jedem Tag gleich laufen
 const SPAET = "2099-12-31";
@@ -168,6 +170,8 @@ test("Ganzer Ablauf: Lauf, Verlauf, Aufruf, Wartepunkte, Treffer, Fortsetzen, Ab
   assert.equal(w1.lauf.stand, "wartet");
   assert.equal(w1.wartepunkt.weiter_bei, beispiel.elemente.find((e) => e.id === "Event_UnterlagenEingegangen").name);
   assert.equal(w1.wartepunkt.seit, "2026-12-01T12:00:00.000Z");
+  assert.equal(w1.wartepunkt.element, "Ereignisbasiertes Gateway", "Element ohne Namen zeigt seine Art");
+  assert.equal(w1.lauf.wartet_auf[0].element, "Ereignisbasiertes Gateway");
   assert.equal(w1.wartepunkt.nachgetragen, true);
   assert.deepEqual(w1.hinweise, []);
   const w2 = await ok("wartepunkt_setzen", { lauf_id: "L-1", element_id: "Task_UnterlagenNachfordern", worauf: "Unterschrift", frist: FRUEH });
@@ -179,6 +183,7 @@ test("Ganzer Ablauf: Lauf, Verlauf, Aufruf, Wartepunkte, Treffer, Fortsetzen, Ab
   // ---------- Fristen ----------
   let faellig = await ok("fristen_faellig", {});
   assert.equal(faellig.heute, berlinerTag());
+  assert.equal((await ok("fristen_faellig", { bis: SPAET })).fristen.find((f) => f.wartepunkt_id === w1.wartepunkt.wartepunkt_id).element, "Ereignisbasiertes Gateway");
   assert.deepEqual(faellig.fristen.map((f) => f.wartepunkt_id), [w2.wartepunkt.wartepunkt_id]);
   assert.deepEqual(faellig.fristen[0].bezuege.map((b) => b.wert).sort(), ["2026-16", "VA-0076"]);
   faellig = await ok("fristen_faellig", { bis: SPAET });
@@ -303,4 +308,135 @@ test("Lauf eines gelöschten Prozesses: abbrechen geht, Abschluss mit Endereigni
   await abgelehnt("lauf_eintragen", { lauf_id: lauf.lauf, art: "schritt_erledigt", element_id: "Task_AntragErfassen" }, /gelöscht/);
   await abgelehnt("lauf_abschliessen", { lauf_id: lauf.lauf, endereignis_id: "End_BescheidVersendet", ohne_korrektur: true, notiz: "x" }, /gelöscht/);
   assert.equal((await ok("lauf_abbrechen", { lauf_id: lauf.lauf, grund: "Prozess gelöscht" })).stand, "abgebrochen");
+});
+
+// ---------- Ansicht und Lese-Schnittstelle (13.3, 13.4) ----------
+
+let cookie = "";
+async function http(pfad, { method = "GET", body, kopf = {} } = {}) {
+  const res = await fetch(`${basis}${pfad}`, {
+    method,
+    headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}), ...kopf },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const setCookie = res.headers.get("set-cookie");
+  if (setCookie) cookie = setCookie.split(";")[0];
+  const text = await res.text();
+  return { status: res.status, json: text ? JSON.parse(text) : null, res };
+}
+
+test("Elemente ohne Namen: Art statt leerem Namen, auch bei früher leer gespeicherten Einträgen", async () => {
+  const id = (await ok("modell_speichern", { modell: beispiel, name: "Ersatznamen" })).prozess_id;
+  const lauf = await ok("lauf_anlegen", { prozess_id: id, auftrag: "Namen prüfen" });
+  await ok("lauf_eintragen", { lauf_id: lauf.lauf, art: "entscheidung", element_id: "Gateway_Vollstaendig", text: "vollständig" });
+  await ok("lauf_eintragen", { lauf_id: lauf.lauf, art: "schritt_erledigt", element_id: "Task_AntragPruefen" });
+  const w = await ok("wartepunkt_setzen", { lauf_id: lauf.lauf, element_id: "Gateway_Warten", worauf: "Unterlagen", frist: SPAET });
+
+  // Stand vor dem Ersatznamen nachstellen: Name leer gespeichert
+  const roh = new DatabaseSync(path.join(tmp, "prozesspilot.db"));
+  roh.prepare("UPDATE lauf_eintraege SET element_name = '' WHERE lauf_id = ? AND element_id LIKE 'Gateway_%'").run(lauf.lauf_id);
+  roh.prepare("UPDATE wartepunkte SET element_name = '' WHERE id = ?").run(w.wartepunkt.wartepunkt_id);
+  roh.close();
+
+  const gelesen = await ok("lauf_lesen", { lauf_id: lauf.lauf });
+  const elemente = Object.fromEntries(gelesen.verlauf.filter((e) => e.element_id).map((e) => [e.art, e.element]));
+  assert.equal(elemente.entscheidung, "Exklusives Gateway");
+  assert.equal(elemente.wartet, "Ereignisbasiertes Gateway");
+  assert.equal(elemente.schritt_erledigt, beispiel.elemente.find((e) => e.id === "Task_AntragPruefen").name, "benannte Elemente behalten ihren Namen");
+  assert.equal(gelesen.wartepunkte[0].element, "Ereignisbasiertes Gateway");
+  assert.equal(gelesen.stelle.element, "Ereignisbasiertes Gateway", "wo der Lauf steht: letztes Element im Verlauf");
+  assert.equal(gelesen.stelle.art, "wartet");
+  const frist = (await ok("fristen_faellig", { bis: SPAET })).fristen.find((f) => f.wartepunkt_id === w.wartepunkt.wartepunkt_id);
+  assert.equal(frist.element, "Ereignisbasiertes Gateway");
+  await ok("lauf_abbrechen", { lauf_id: lauf.lauf, grund: "Test beendet" });
+});
+
+test("Fristen-Schnittstelle: eigener Lesezugang, fällige Wartepunkte mit Link", async () => {
+  const id = (await ok("modell_speichern", { modell: beispiel, name: "Fristenprozess" })).prozess_id;
+  const lauf = await ok("lauf_anlegen", { prozess_id: id, auftrag: "Frist abholen", bezuege: [{ art: "Vorgangsakte", wert: "VA-9999" }] });
+  const faellig = await ok("wartepunkt_setzen", { lauf_id: lauf.lauf, element_id: "Gateway_Warten", worauf: "Antwort", merkmal: "VA-9999", frist: FRUEH, bei_fristablauf: "nachfassen" });
+  const spaeter = await ok("wartepunkt_setzen", { lauf_id: lauf.lauf, element_id: "Task_UnterlagenNachfordern", worauf: "Unterschrift", frist: SPAET });
+  const lese = { kopf: { Authorization: "Bearer lese-token" } };
+
+  // ohne, mit falschem und mit dem MCP-Token kein Zugang; Passwort-Sitzung gilt hier nicht
+  assert.equal((await http("/api/leitstand/fristen")).status, 401);
+  assert.equal((await http("/api/leitstand/fristen", { kopf: { Authorization: "Bearer falsch" } })).status, 401);
+  assert.equal((await http("/api/leitstand/fristen", { kopf: { Authorization: "Bearer test-token" } })).status, 401);
+
+  const heute = await http("/api/leitstand/fristen", lese);
+  assert.equal(heute.status, 200);
+  assert.equal(heute.res.headers.get("cache-control"), "no-store");
+  assert.equal(heute.json.bis, berlinerTag());
+  const f = heute.json.fristen.find((x) => x.wartepunkt_id === faellig.wartepunkt.wartepunkt_id);
+  assert.ok(f, "fälliger Wartepunkt ist dabei");
+  assert.ok(!heute.json.fristen.some((x) => x.wartepunkt_id === spaeter.wartepunkt.wartepunkt_id), "späte Frist fehlt");
+  assert.equal(heute.json.anzahl, heute.json.fristen.length);
+  assert.deepEqual(
+    [f.frist, f.lauf, f.prozess, f.auftrag, f.element, f.worauf, f.merkmal, f.bei_fristablauf],
+    [FRUEH, lauf.lauf, "Fristenprozess", "Frist abholen", "Ereignisbasiertes Gateway", "Antwort", "VA-9999", "nachfassen"]
+  );
+  assert.deepEqual(f.bezuege, [{ art: "Vorgangsakte", wert: "VA-9999" }]);
+  assert.equal(f.link, `${basis}/#lauf=${lauf.lauf_id}`);
+
+  const bis = await http(`/api/leitstand/fristen?bis=${SPAET}`, { kopf: { "x-api-token": "lese-token" } });
+  assert.ok(bis.json.fristen.some((x) => x.wartepunkt_id === spaeter.wartepunkt.wartepunkt_id));
+  assert.equal((await http("/api/leitstand/fristen?bis=bald", lese)).status, 400);
+  assert.equal((await http("/api/leitstand/fristen", { ...lese, method: "POST", body: {} })).status, 405);
+
+  // Verlängerte Frist: gleiche Wartepunkt-ID, neue Frist, heute nicht mehr fällig
+  await ok("wartepunkt_aendern", { wartepunkt_id: faellig.wartepunkt.wartepunkt_id, frist: SPAET });
+  assert.ok(!(await http("/api/leitstand/fristen", lese)).json.fristen.some((x) => x.wartepunkt_id === faellig.wartepunkt.wartepunkt_id));
+
+  // Ohne Token in der Konfiguration abgeschaltet
+  const vorher = config.leitstandLesetoken;
+  config.leitstandLesetoken = "";
+  try {
+    assert.equal((await http("/api/leitstand/fristen", lese)).status, 503);
+  } finally {
+    config.leitstandLesetoken = vorher;
+  }
+  await ok("lauf_abbrechen", { lauf_id: lauf.lauf, grund: "Test beendet" });
+});
+
+test("Ansicht: Leitstand nur nach Anmeldung, offene Läufe, Lauf, Läufe je Prozess, Zahlen im Register", async () => {
+  assert.equal((await http("/api/leitstand/laeufe")).status, 401);
+  assert.equal((await http("/api/anmelden", { method: "POST", body: { passwort: "geheim" } })).status, 200);
+
+  const id = (await ok("modell_speichern", { modell: beispiel, name: "Ansichtsprozess" })).prozess_id;
+  const mail = (await ok("modell_speichern", { modell: beispiel, name: "Ansicht Mail" })).prozess_id;
+  const eltern = await ok("lauf_anlegen", { prozess_id: id, auftrag: "Elternlauf" });
+  const kind = (await ok("aufruf_starten", { lauf_id: eltern.lauf, element_id: "Task_UnterlagenNachfordern", prozess_id: mail, auftrag: "Kindlauf" })).aufgerufener_lauf;
+  await ok("wartepunkt_setzen", { lauf_id: eltern.lauf, element_id: "Gateway_Warten", worauf: "Antwort", frist: SPAET });
+  const zu = await ok("lauf_anlegen", { prozess_id: id, auftrag: "Schon fertig" });
+  await ok("lauf_abschliessen", { lauf_id: zu.lauf, endereignis_id: "End_BescheidVersendet", ohne_korrektur: true, notiz: "glatt" });
+
+  const offene = await http("/api/leitstand/laeufe");
+  assert.equal(offene.status, 200);
+  const e = offene.json.laeufe.find((l) => l.lauf_id === eltern.lauf_id);
+  const k = offene.json.laeufe.find((l) => l.lauf_id === kind.lauf_id);
+  assert.equal(e.stand, "wartet");
+  assert.equal(e.wartet_auf[0].element, "Ereignisbasiertes Gateway");
+  assert.equal(k.aufgerufen_von.lauf_id, eltern.lauf_id, "Kind kennt den Elternlauf (die Ansicht hängt es darunter)");
+  assert.ok(!offene.json.laeufe.some((l) => l.lauf_id === zu.lauf_id), "abgeschlossene nicht in den offenen");
+  assert.ok(e.letzter_eintrag);
+
+  const einzeln = await http(`/api/leitstand/laeufe/${encodeURIComponent(eltern.lauf)}`);
+  assert.equal(einzeln.status, 200);
+  assert.ok(einzeln.json.verlauf.length >= 3);
+  assert.equal((await http("/api/leitstand/laeufe/L-99999")).status, 404);
+
+  const jeProzess = await http(`/api/leitstand/prozesse/${encodeURIComponent(id)}/laeufe`);
+  assert.equal(jeProzess.json.prozess, "Ansichtsprozess");
+  assert.equal(jeProzess.json.gesamt, 2);
+  assert.deepEqual(jeProzess.json.laeufe.map((l) => l.stand).sort(), ["abgeschlossen", "wartet"]);
+
+  const register = await http("/api/arbeitsbereiche/allgemein/register");
+  const karte = register.json.prozesse.find((p) => p.id === id);
+  assert.deepEqual(karte.laeufe, { gesamt: 2, offen: 1 });
+  assert.deepEqual(register.json.prozesse.find((p) => p.id === mail).laeufe, { gesamt: 1, offen: 1 });
+
+  // Schreiben geht hier nicht: der Leitstand-Router kennt nur GET
+  assert.equal((await http("/api/leitstand/laeufe", { method: "POST", body: {} })).status, 404);
+  await ok("lauf_abbrechen", { lauf_id: kind.lauf, grund: "Test beendet" });
+  await ok("lauf_abbrechen", { lauf_id: eltern.lauf, grund: "Test beendet" });
 });

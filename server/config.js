@@ -120,6 +120,8 @@ export const config = {
   maxTextLength: 30000,
   // Zugang für Claude Desktop über MCP (/api/mcp). Ohne Token ist die Schnittstelle abgeschaltet.
   mcpToken: String(process.env.MCP_TOKEN || "").trim(),
+  // Lesezugang nur für fällige Fristen des Leitstands (/api/leitstand/fristen), z. B. für das WorkDESK. Ohne Token abgeschaltet.
+  leitstandLesetoken: String(process.env.LEITSTAND_LESETOKEN || "").trim(),
   // Spracherkennung auf dem eigenen Server (Whisper, OpenAI-kompatibel). Ohne Adresse nutzt die App die des Browsers.
   whisper: {
     baseUrl: basisAdresse(process.env.WHISPER_BASE_URL).replace(/\/v1$/, ""),

@@ -214,9 +214,19 @@
         <span class="bereich-titel"><span class="muted">Arbeitsbereich</span> <strong id="register-bereich-name"></strong></span>
         <button class="btn btn-ghost btn-klein" id="btn-bereich-umbenennen" type="button">Umbenennen</button>
         <button class="btn btn-secondary btn-klein" id="btn-bereich-neu" type="button">Neuer Arbeitsbereich</button>
+        <a class="btn btn-secondary btn-klein" id="btn-leitstand" href="#leitstand" title="Offene Läufe aller Arbeitsbereiche">Leitstand</a>
         <button class="btn btn-secondary btn-klein" id="btn-zum-editor" type="button">Zurück zum Editor</button>
       </div>
       <div class="register-flaeche" id="register"></div>
+    </section>
+
+    <section class="register-seite leitstand-seite" id="leitstand-seite" aria-labelledby="leitstand-titel" hidden>
+      <div class="register-kopf">
+        <span class="bereich-titel"><strong id="leitstand-titel">Leitstand</strong> <span class="muted">alle Arbeitsbereiche, nur lesend</span></span>
+        <a class="btn btn-secondary btn-klein" id="btn-leitstand-offene" href="#leitstand">Offene Läufe</a>
+        <button class="btn btn-secondary btn-klein" id="btn-zum-register" type="button">Zurück zum Prozessregister</button>
+      </div>
+      <div class="register-flaeche leitstand-flaeche" id="leitstand"></div>
     </section>
 
     <div id="toast-container" aria-live="polite" aria-atomic="true"></div>
@@ -251,6 +261,7 @@
   <script src="spracherkennung.js"></script>
   <script src="/kern/modellierung/modell-lesen.js"></script>
   <script src="/kern/modellierung/register.js"></script>
+  <script src="leitstand.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

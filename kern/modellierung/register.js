@@ -12,6 +12,8 @@
 //     prozessLink(id),        Adresse einer Karte (z. B. "#p=<id>"); die App öffnet den Prozess
 //     beiNeu(ordnerId),       Knopf „Neuer Prozess“ im gewählten Ordner (null = oberste Ebene)
 //     beiAbgemeldet()         optional: Schnittstelle meldet 401 oder 403
+//     karteZusatz(prozess)    optional: Element unter der Karte (neben dem Link, nicht darin), null = nichts;
+//                             ohne Angabe entsteht genau dieselbe Karte wie bisher (Portal)
 //   });
 //   await reg.laden(); reg.daten(); reg.gewaehlt(); PPRegister.ordnerMitTiefe(ordner)
 (function (global) {
@@ -55,7 +57,7 @@
     return ergebnis;
   }
 
-  function erstelle({ wurzel, api, maxTiefe = 3, prozessLink, beiNeu = () => {}, beiAbgemeldet = () => {} }) {
+  function erstelle({ wurzel, api, maxTiefe = 3, prozessLink, beiNeu = () => {}, beiAbgemeldet = () => {}, karteZusatz = () => null }) {
     const zustand = { ordner: [], prozesse: [], gewaehlt: WURZEL, offen: new Set([WURZEL]), suche: "", formModus: null, ersterLauf: true };
 
     async function rufe(pfad, { method = "GET", body } = {}) {
@@ -322,7 +324,8 @@
       karten.replaceChildren(...treffer.map((p) => knoten("li", {},
         knoten("a", { class: "pp-reg-karte", href: prozessLink(p.id), title: p.name },
           knoten("h3", { class: "pp-reg-karte-name", text: p.name }),
-          knoten("p", { class: "pp-reg-karte-text", text: p.beschreibung || "" })))));
+          knoten("p", { class: "pp-reg-karte-text", text: p.beschreibung || "" })),
+        karteZusatz(p))));
       leer.hidden = treffer.length > 0;
       leer.textContent = zustand.suche
         ? "Kein Prozess passt zur Suche."

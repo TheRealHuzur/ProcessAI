@@ -90,6 +90,9 @@ function zeitpunktAus(wert, feld) {
   return iso > nun ? nun : iso;
 }
 
+// Tag JJJJ-MM-TT als TT.MM.JJJJ für Texte im Verlauf
+const deTag = (tag) => tag.split("-").reverse().join(".");
+
 function bezuegeAus(wert) {
   if (wert == null || wert === "") return [];
   if (typeof wert === "string") {
@@ -122,12 +125,51 @@ async function elementeAusXml(xml) {
     if (!obj || typeof obj !== "object" || besucht.has(obj)) return;
     besucht.add(obj);
     if (typeof obj.$instanceOf === "function" && obj.$instanceOf("bpmn:FlowNode") && obj.id) {
-      elemente.set(obj.id, { name: (obj.name || "").replace(/\s+/g, " ").trim(), typ: obj.$type, ende: obj.$instanceOf("bpmn:EndEvent") });
+      const name = (obj.name || "").replace(/\s+/g, " ").trim();
+      elemente.set(obj.id, { name: name || artName(obj.$type), typ: obj.$type, ende: obj.$instanceOf("bpmn:EndEvent") });
     }
     for (const kind of obj.flowElements || []) gehe(kind);
   };
   for (const r of rootElement.rootElements || []) gehe(r);
   return elemente;
+}
+
+// Ersatzname für Elemente ohne Namen im Modell: die Art des Elements (nach lokalem BPMN-Typ, z. B. eventBasedGateway)
+const ART_NAMEN = {
+  startEvent: "Startereignis",
+  intermediateCatchEvent: "Zwischenereignis",
+  intermediateThrowEvent: "Zwischenereignis",
+  boundaryEvent: "Angeheftetes Zwischenereignis",
+  endEvent: "Endereignis",
+  task: "Aufgabe",
+  userTask: "Aufgabe",
+  manualTask: "Aufgabe",
+  serviceTask: "Aufgabe",
+  scriptTask: "Aufgabe",
+  sendTask: "Aufgabe",
+  receiveTask: "Aufgabe",
+  businessRuleTask: "Aufgabe",
+  subProcess: "Teilprozess",
+  callActivity: "Aufrufaktivität",
+  exclusiveGateway: "Exklusives Gateway",
+  parallelGateway: "Paralleles Gateway",
+  eventBasedGateway: "Ereignisbasiertes Gateway",
+  inclusiveGateway: "Inklusives Gateway",
+  complexGateway: "Komplexes Gateway"
+};
+const OHNE_NAMEN = "Element ohne Namen";
+
+export function artName(typ) {
+  const lokal = String(typ || "").replace(/^.*:/, "");
+  return ART_NAMEN[lokal.charAt(0).toLowerCase() + lokal.slice(1)] || OHNE_NAMEN;
+}
+
+// id → Art aller Elemente eines BPMN-XML, ohne Parser (für Einträge, die ohne Namen gespeichert wurden)
+function artenAusXml(xml) {
+  const arten = new Map();
+  const muster = /<(?:[\w.-]+:)?([A-Za-z]+)\b[^>]*?\sid="([^"]+)"/g;
+  for (let m = muster.exec(xml); m; m = muster.exec(xml)) if (!arten.has(m[2])) arten.set(m[2], m[1]);
+  return arten;
 }
 
 function likeMuster(wert) {
@@ -156,6 +198,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
       INSERT INTO lauf_eintraege (id, lauf_id, nr, zeit, erfasst, art, element_id, element_name, version, text, wartepunkt_id, aufgerufener_lauf_id, erkannt_von, daten)
       VALUES (?, ?, (SELECT COALESCE(MAX(nr), 0) + 1 FROM lauf_eintraege WHERE lauf_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     eintraege: db.prepare("SELECT * FROM lauf_eintraege WHERE lauf_id = ? ORDER BY zeit, nr"),
+    letzteStelle: db.prepare("SELECT element_id, element_name, art, zeit FROM lauf_eintraege WHERE lauf_id = ? AND element_id IS NOT NULL ORDER BY zeit DESC, nr DESC LIMIT 1"),
     letzteVersionImLauf: db.prepare("SELECT version FROM lauf_eintraege WHERE lauf_id = ? AND version IS NOT NULL ORDER BY nr DESC LIMIT 1"),
     neuerWartepunkt: db.prepare(`
       INSERT INTO wartepunkte (id, lauf_id, element_id, element_name, version, worauf, merkmal, erkennung, frist, bei_fristablauf, weiter_element_id, weiter_element_name, status, gesetzt, erfasst)
@@ -171,6 +214,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
     kinder: db.prepare("SELECT * FROM laeufe WHERE aufruf_lauf_id = ? ORDER BY begonnen, nummer"),
     laeufeProzess: db.prepare("SELECT * FROM laeufe WHERE prozess_id = ? ORDER BY begonnen DESC, nummer DESC LIMIT ?"),
     anzahlLaeufeProzess: db.prepare("SELECT COUNT(*) AS n FROM laeufe WHERE prozess_id = ?"),
+    zahlenJeProzess: db.prepare("SELECT prozess_id, COUNT(*) AS gesamt, SUM(status = 'offen') AS offen FROM laeufe GROUP BY prozess_id"),
     faellig: db.prepare(`
       SELECT w.*, l.nummer, l.prozess_id, l.prozess_name, l.auftrag FROM wartepunkte w JOIN laeufe l ON l.id = w.lauf_id
       WHERE w.status = 'offen' AND l.status = 'offen' AND w.frist <= ? ORDER BY w.frist, l.nummer`),
@@ -192,6 +236,23 @@ export function erstelleLeitstand(db, { holeProzess }) {
              SUM(ohne_korrektur = 1) AS ohne_korrektur, SUM(ohne_korrektur = 0) AS mit_korrektur
       FROM laeufe WHERE status = 'abgeschlossen' AND begonnen >= ? GROUP BY prozess_id, end_element_id ORDER BY anzahl DESC`)
   };
+
+  // Anzeigename eines Elements: gespeicherter Name, sonst die Art aus der neuesten Version (Einträge vor dem Ersatznamen)
+  const artenCache = new Map();
+  function anzeige(prozessId, elementId, name) {
+    if (name) return name;
+    if (!elementId) return "";
+    const prozess = holeProzess(prozessId);
+    if (!prozess || !prozess.aktuell) return OHNE_NAMEN;
+    let eintrag = artenCache.get(prozessId);
+    if (!eintrag || eintrag.version !== prozess.aktuell.version) {
+      eintrag = { version: prozess.aktuell.version, arten: artenAusXml(prozess.aktuell.bpmn_xml) };
+      artenCache.set(prozessId, eintrag);
+    }
+    return artName(eintrag.arten.get(elementId));
+  }
+  // Element eines gespeicherten Wartepunkts oder Laufs für einen neuen Eintrag, mit Ersatzname
+  const elementVon = (prozessId, id, name) => (id ? { id, name: anzeige(prozessId, id, name) } : null);
 
   function inTransaktion(fn) {
     db.exec("BEGIN");
@@ -273,12 +334,13 @@ export function erstelleLeitstand(db, { holeProzess }) {
   }
 
   function wartepunktAusgabe(w, { mitLauf = null } = {}) {
+    const prozessId = (mitLauf || s.lauf.get(w.lauf_id)).prozess_id;
     return {
       wartepunkt_id: w.id,
       ...(mitLauf ? { lauf_id: mitLauf.id, lauf: `L-${mitLauf.nummer}`, prozess_id: mitLauf.prozess_id, prozess: mitLauf.prozess_name, auftrag: mitLauf.auftrag } : {}),
       status: w.status,
       element_id: w.element_id,
-      element: w.element_name,
+      element: anzeige(prozessId, w.element_id, w.element_name),
       worauf: w.worauf,
       merkmal: w.merkmal,
       erkennung: w.erkennung,
@@ -286,7 +348,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
       faellig: w.status === "offen" && w.frist <= berlinerTag(),
       bei_fristablauf: w.bei_fristablauf,
       weiter_bei_element_id: w.weiter_element_id,
-      weiter_bei: w.weiter_element_name,
+      weiter_bei: anzeige(prozessId, w.weiter_element_id, w.weiter_element_name),
       seit: w.gesetzt,
       erfasst: w.erfasst,
       nachgetragen: w.gesetzt !== w.erfasst,
@@ -300,6 +362,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
   function laufKurz(lauf) {
     const offen = s.offeneWartepunkteLauf.all(lauf.id);
     const eltern = lauf.aufruf_lauf_id ? s.lauf.get(lauf.aufruf_lauf_id) : null;
+    const stelle = s.letzteStelle.get(lauf.id);
     return {
       lauf_id: lauf.id,
       lauf: `L-${lauf.nummer}`,
@@ -312,9 +375,14 @@ export function erstelleLeitstand(db, { holeProzess }) {
       letzter_eintrag: lauf.letzter_eintrag,
       ...(lauf.beendet ? { beendet: lauf.beendet } : {}),
       bezuege: s.bezuege.all(lauf.id).map(({ art, wert }) => ({ art, wert })),
-      wartet_auf: offen.map((w) => ({ wartepunkt_id: w.id, element: w.element_name, worauf: w.worauf, merkmal: w.merkmal, frist: w.frist, faellig: w.frist <= berlinerTag() })),
-      ...(eltern ? { aufgerufen_von: { lauf_id: eltern.id, lauf: `L-${eltern.nummer}`, prozess: eltern.prozess_name, schritt_id: lauf.aufruf_element_id, schritt: lauf.aufruf_element_name } } : {}),
-      aufrufe: s.kinder.all(lauf.id).map((k) => ({ lauf_id: k.id, lauf: `L-${k.nummer}`, prozess: k.prozess_name, stand: standVon(k) }))
+      ...(stelle ? { stelle: { element_id: stelle.element_id, element: anzeige(lauf.prozess_id, stelle.element_id, stelle.element_name), art: stelle.art, art_name: ARTEN[stelle.art]?.name || stelle.art, zeit: stelle.zeit } } : {}),
+      wartet_auf: offen.map((w) => ({ wartepunkt_id: w.id, element: anzeige(lauf.prozess_id, w.element_id, w.element_name), worauf: w.worauf, merkmal: w.merkmal, frist: w.frist, faellig: w.frist <= berlinerTag() })),
+      ...(eltern ? { aufgerufen_von: { lauf_id: eltern.id, lauf: `L-${eltern.nummer}`, prozess: eltern.prozess_name, schritt_id: lauf.aufruf_element_id, schritt: anzeige(eltern.prozess_id, lauf.aufruf_element_id, lauf.aufruf_element_name) } } : {}),
+      aufrufe: s.kinder.all(lauf.id).map((k) => ({ lauf_id: k.id, lauf: `L-${k.nummer}`, prozess: k.prozess_name, stand: standVon(k) })),
+      ...(lauf.status === "abgeschlossen"
+        ? { abschluss: { endereignis_id: lauf.end_element_id, endereignis: anzeige(lauf.prozess_id, lauf.end_element_id, lauf.end_element_name), ohne_korrektur: lauf.ohne_korrektur === 1, notiz: lauf.abschluss_notiz } }
+        : {}),
+      ...(lauf.status === "abgebrochen" ? { abbruch: { grund: lauf.abschluss_notiz } } : {})
     };
   }
 
@@ -324,10 +392,6 @@ export function erstelleLeitstand(db, { holeProzess }) {
       erfasst: lauf.erfasst,
       nachgetragen: lauf.begonnen !== lauf.erfasst,
       version_beginn: lauf.version_beginn,
-      ...(lauf.status === "abgeschlossen"
-        ? { abschluss: { endereignis_id: lauf.end_element_id, endereignis: lauf.end_element_name, ohne_korrektur: lauf.ohne_korrektur === 1, notiz: lauf.abschluss_notiz } }
-        : {}),
-      ...(lauf.status === "abgebrochen" ? { abbruch: { grund: lauf.abschluss_notiz } } : {}),
       wartepunkte: s.wartepunkteLauf.all(lauf.id).map((w) => wartepunktAusgabe(w)),
       verlauf: s.eintraege.all(lauf.id).map((e) => ({
         nr: e.nr,
@@ -336,7 +400,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
         nachgetragen: e.zeit !== e.erfasst,
         art: e.art,
         art_name: ARTEN[e.art]?.name || e.art,
-        ...(e.element_id ? { element_id: e.element_id, element: e.element_name } : {}),
+        ...(e.element_id ? { element_id: e.element_id, element: anzeige(lauf.prozess_id, e.element_id, e.element_name) } : {}),
         version: e.version,
         text: e.text,
         ...(e.wartepunkt_id ? { wartepunkt_id: e.wartepunkt_id } : {}),
@@ -353,8 +417,8 @@ export function erstelleLeitstand(db, { holeProzess }) {
     const entfallen = [];
     for (const w of s.offeneWartepunkteLauf.all(lauf.id)) {
       s.wartepunktSchliessen.run("entfallen", zeit, `Mit dem Lauf ${status}.`, w.id);
-      eintrag(lauf.id, { art: "warten_beendet", element: { id: w.element_id, name: w.element_name }, version, text: `Wartepunkt entfällt, Lauf ${status}.`, wartepunktId: w.id, daten: { ergebnis: "entfallen" } });
-      entfallen.push({ wartepunkt_id: w.id, element_id: w.element_id, element: w.element_name, worauf: w.worauf, frist: w.frist, ergebnis: "entfallen" });
+      eintrag(lauf.id, { art: "warten_beendet", element: elementVon(lauf.prozess_id, w.element_id, w.element_name), version, text: `Wartepunkt entfällt, Lauf ${status}.`, wartepunktId: w.id, daten: { ergebnis: "entfallen" } });
+      entfallen.push({ wartepunkt_id: w.id, element_id: w.element_id, element: anzeige(lauf.prozess_id, w.element_id, w.element_name), worauf: w.worauf, frist: w.frist, ergebnis: "entfallen" });
     }
     s.laufEnde.run(status, zeit, endElement?.id || null, endElement?.name || "", ohneKorrektur == null ? null : ohneKorrektur ? 1 : 0, notiz, lauf.id);
     eintrag(lauf.id, { art: status, element: endElement, version, text: notiz, daten: status === "abgeschlossen" ? { ohne_korrektur: ohneKorrektur } : null });
@@ -363,7 +427,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
       if (eltern && eltern.status === "offen") {
         eintrag(eltern.id, {
           art: "aufruf_beendet",
-          element: lauf.aufruf_element_id ? { id: lauf.aufruf_element_id, name: lauf.aufruf_element_name } : null,
+          element: elementVon(eltern.prozess_id, lauf.aufruf_element_id, lauf.aufruf_element_name),
           text: `L-${lauf.nummer} „${lauf.prozess_name}“ ${status}${endElement ? `: ${endElement.name || endElement.id}` : ""}.`,
           aufgerufenerLaufId: lauf.id
         });
@@ -454,8 +518,8 @@ export function erstelleLeitstand(db, { holeProzess }) {
       const hinweise = [];
       if (vorher != null && vorher !== st.version) hinweise.push(`Der Prozess hat inzwischen Version ${st.version} (zuletzt im Lauf: Version ${vorher}). Weiter gilt Version ${st.version}; vorher prozess_lesen.`);
       for (const w of s.offeneWartepunkteLauf.all(lauf.id)) {
-        if (!st.elemente.has(w.element_id)) hinweise.push(`Wartepunkt ${w.id}: Die Wartestelle „${w.element_name || w.element_id}“ gibt es in Version ${st.version} nicht mehr.`);
-        if (w.weiter_element_id && !st.elemente.has(w.weiter_element_id)) hinweise.push(`Wartepunkt ${w.id}: Die Stelle zum Weitermachen „${w.weiter_element_name || w.weiter_element_id}“ gibt es in Version ${st.version} nicht mehr.`);
+        if (!st.elemente.has(w.element_id)) hinweise.push(`Wartepunkt ${w.id}: Die Wartestelle „${anzeige(lauf.prozess_id, w.element_id, w.element_name)}“ gibt es in Version ${st.version} nicht mehr.`);
+        if (w.weiter_element_id && !st.elemente.has(w.weiter_element_id)) hinweise.push(`Wartepunkt ${w.id}: Die Stelle zum Weitermachen „${anzeige(lauf.prozess_id, w.weiter_element_id, w.weiter_element_name)}“ gibt es in Version ${st.version} nicht mehr.`);
       }
       inTransaktion(() => eintrag(lauf.id, { art: "fortgesetzt", element: el, version: st.version, text: notiz, daten: vorher != null && vorher !== st.version ? { version_vorher: vorher } : null }));
       return { ...laufVoll(s.lauf.get(lauf.id)), hinweise };
@@ -499,7 +563,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
       inTransaktion(() => {
         const erfasst = jetzt();
         s.neuerWartepunkt.run(id, lauf.id, el.id, el.name, st.version, w.worauf, w.merkmal, w.erkennung, w.frist, w.beiFristablauf, weiter?.id || null, weiter?.name || "", w.seit || erfasst, erfasst);
-        eintrag(lauf.id, { art: "wartet", zeit: w.seit, element: el, version: st.version, text: `Wartet auf ${w.worauf}, Frist ${w.frist}.`, wartepunktId: id });
+        eintrag(lauf.id, { art: "wartet", zeit: w.seit, element: el, version: st.version, text: `Wartet auf ${w.worauf}, Frist ${deTag(w.frist)}.`, wartepunktId: id });
       });
       const hinweise = w.frist < berlinerTag() ? [`Die Frist ${w.frist} ist schon abgelaufen; der Wartepunkt ist sofort fällig.`] : [];
       return { wartepunkt: wartepunktAusgabe(s.wartepunkt.get(id)), lauf: laufKurz(s.lauf.get(lauf.id)), hinweise };
@@ -523,11 +587,11 @@ export function erstelleLeitstand(db, { holeProzess }) {
       const geaendert = Object.keys(neu).filter((k) => k !== "weiter_element_name" && neu[k] !== w[k]);
       if (!geaendert.length) throw new LeitstandFehler("Es gibt nichts zu ändern: alle Angaben sind schon so.");
       const version = st?.version ?? null;
-      const wp = { id: w.element_id, name: w.element_name };
+      const wp = elementVon(lauf.prozess_id, w.element_id, w.element_name);
       inTransaktion(() => {
         s.wartepunktAendern.run(neu.worauf, neu.merkmal, neu.erkennung, neu.frist, neu.bei_fristablauf, neu.weiter_element_id, neu.weiter_element_name, w.id);
         if (neu.frist !== w.frist) {
-          eintrag(lauf.id, { art: "frist_geaendert", element: wp, version, text: `Frist von ${w.frist} auf ${neu.frist} geändert.${g ? ` ${g}` : ""}`, wartepunktId: w.id, daten: { frist_alt: w.frist, frist_neu: neu.frist } });
+          eintrag(lauf.id, { art: "frist_geaendert", element: wp, version, text: `Frist von ${deTag(w.frist)} auf ${deTag(neu.frist)} geändert.${g ? ` ${g}` : ""}`, wartepunktId: w.id, daten: { frist_alt: w.frist, frist_neu: neu.frist } });
         }
         const sonst = geaendert.filter((k) => k !== "frist");
         if (sonst.length) {
@@ -546,7 +610,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
       const st = await stand(lauf.prozess_id, { pflicht: false });
       inTransaktion(() => {
         s.wartepunktSchliessen.run(e, jetzt(), notiz, w.id);
-        eintrag(lauf.id, { art: "warten_beendet", element: { id: w.element_id, name: w.element_name }, version: st?.version ?? null, text: notiz, wartepunktId: w.id, daten: { ergebnis: e } });
+        eintrag(lauf.id, { art: "warten_beendet", element: elementVon(lauf.prozess_id, w.element_id, w.element_name), version: st?.version ?? null, text: notiz, wartepunktId: w.id, daten: { ergebnis: e } });
       });
       return { wartepunkt: wartepunktAusgabe(s.wartepunkt.get(w.id)), lauf: laufKurz(s.lauf.get(lauf.id)) };
     },
@@ -557,7 +621,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
       const von = text(erkanntVon, { feld: "erkannt_von", max: 60, pflicht: true, mehrzeilig: false });
       const notiz = text(t, { feld: "text", pflicht: true });
       const st = await stand(lauf.prozess_id, { pflicht: false });
-      inTransaktion(() => eintrag(lauf.id, { art: "treffer", element: { id: w.element_id, name: w.element_name }, version: st?.version ?? null, text: notiz, wartepunktId: w.id, erkanntVon: von }));
+      inTransaktion(() => eintrag(lauf.id, { art: "treffer", element: elementVon(lauf.prozess_id, w.element_id, w.element_name), version: st?.version ?? null, text: notiz, wartepunktId: w.id, erkanntVon: von }));
       return { wartepunkt: wartepunktAusgabe(s.wartepunkt.get(w.id)), lauf: laufKurz(s.lauf.get(lauf.id)), hinweis: "Der Wartepunkt bleibt offen. Nach der Prüfung mit wartepunkt_schliessen schließen." };
     },
 
@@ -606,6 +670,11 @@ export function erstelleLeitstand(db, { holeProzess }) {
       return { gesamt: s.anzahlLaeufeProzess.get(id).n, laeufe: s.laeufeProzess.all(id, grenze).map(laufKurz) };
     },
 
+    // Zahl der Läufe je Prozess (gesamt und offen) für die Karten im Prozessregister
+    zahlenJeProzess() {
+      return new Map(s.zahlenJeProzess.all().map((z) => [z.prozess_id, { gesamt: Number(z.gesamt), offen: Number(z.offen || 0) }]));
+    },
+
     anzahlLaeufe(prozessId) {
       return s.anzahlLaeufeProzess.get(String(prozessId ?? "")).n;
     },
@@ -649,12 +718,12 @@ export function erstelleLeitstand(db, { holeProzess }) {
           prozess: w.prozess_name,
           auftrag: w.auftrag,
           bezuege: s.bezuege.all(w.lauf_id).map(({ art, wert }) => ({ art, wert })),
-          element: w.element_name,
+          element: anzeige(w.prozess_id, w.element_id, w.element_name),
           worauf: w.worauf,
           merkmal: w.merkmal,
           erkennung: w.erkennung,
           bei_fristablauf: w.bei_fristablauf,
-          weiter_bei: w.weiter_element_name,
+          weiter_bei: anzeige(w.prozess_id, w.weiter_element_id, w.weiter_element_name),
           seit: w.gesetzt
         }))
       };
@@ -667,7 +736,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
       const enden = new Map();
       for (const r of s.auswertungEnden.all(ab)) {
         if (!enden.has(r.prozess_id)) enden.set(r.prozess_id, []);
-        enden.get(r.prozess_id).push({ endereignis_id: r.end_element_id, endereignis: r.end_element_name, anzahl: zahl(r.anzahl), ohne_korrektur: zahl(r.ohne_korrektur), mit_korrektur: zahl(r.mit_korrektur) });
+        enden.get(r.prozess_id).push({ endereignis_id: r.end_element_id, endereignis: anzeige(r.prozess_id, r.end_element_id, r.end_element_name), anzahl: zahl(r.anzahl), ohne_korrektur: zahl(r.ohne_korrektur), mit_korrektur: zahl(r.mit_korrektur) });
       }
       return {
         ...(ab ? { seit: ab } : {}),
@@ -689,7 +758,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
           von_prozess_id: r.von_prozess_id,
           von_prozess: r.von_prozess_name,
           von_schritt_id: r.von_element_id,
-          von_schritt: r.von_element_name,
+          von_schritt: anzeige(r.von_prozess_id, r.von_element_id, r.von_element_name),
           aufrufe: zahl(r.aufrufe),
           abgebrochen: zahl(r.abgebrochen)
         }))

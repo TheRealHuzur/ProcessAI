@@ -34,6 +34,8 @@
     appMain: $("app-main"),
     registerSeite: $("register-seite"),
     registerWurzel: $("register"),
+    leitstandSeite: $("leitstand-seite"),
+    leitstandWurzel: $("leitstand"),
     registerBereichName: $("register-bereich-name"),
     btnRegister: $("btn-register"),
     prozessKurz: $("prozess-kurz"),
@@ -133,6 +135,8 @@
     prozessBereich: null,
     // Prozessregister (Baustein kern/modellierung/register.js) und für welchen Bereich es gebaut ist
     register: null,
+    // Leitstand (public/leitstand.js), wird beim ersten Aufruf gebaut
+    leitstand: null,
     registerFuer: null,
     ansicht: "editor",
     // Felder aus der Sicherung im Browser, bis der Prozess dazu geladen ist
@@ -1308,6 +1312,7 @@
 
   // Ganze Seite statt Editor; der Editor bleibt im Hintergrund mit allem, was offen ist
   async function zeigeRegister() {
+    verlasseLeitstand();
     state.ansicht = "register";
     el.appMain.hidden = true;
     el.registerSeite.hidden = false;
@@ -1322,7 +1327,8 @@
         api: `/api/arbeitsbereiche/${encodeURIComponent(state.bereich)}`,
         prozessLink: (id) => `#p=${encodeURIComponent(id)}`,
         beiNeu: (ordnerId) => neu({ ordnerId }),
-        beiAbgemeldet: zeigeLogin
+        beiAbgemeldet: zeigeLogin,
+        karteZusatz: laeufeAnKarte
       });
     }
     try {
@@ -1332,8 +1338,46 @@
     }
   }
 
+  // Läufe des Prozesses im Leitstand, unter der Karte im Prozessregister (nur wenn es welche gibt)
+  function laeufeAnKarte(p) {
+    const z = p.laeufe;
+    if (!z || !z.gesamt) return null;
+    const a = document.createElement("a");
+    a.className = "karte-laeufe";
+    a.href = `#laeufe=${encodeURIComponent(p.id)}`;
+    a.textContent = `${z.gesamt} ${z.gesamt === 1 ? "Lauf" : "Läufe"}${z.offen ? `, ${z.offen} offen` : ""}`;
+    a.title = `Läufe von „${p.name}“ im Leitstand`;
+    return a;
+  }
+
+  // ---------- Leitstand (nur lesend, public/leitstand.js) ----------
+
+  const LEITSTAND_HASH = /^#(leitstand|lauf=(.+)|laeufe=(.+))$/;
+
+  async function zeigeLeitstand(treffer) {
+    state.ansicht = "leitstand";
+    el.appMain.hidden = true;
+    el.registerSeite.hidden = true;
+    el.leitstandSeite.hidden = false;
+    document.body.classList.add("im-register");
+    el.btnRegister.setAttribute("aria-pressed", "false");
+    if (!state.leitstand) {
+      state.leitstand = window.PPLeitstand.erstelle({ wurzel: el.leitstandWurzel, titel: null, api });
+    }
+    if (treffer[2]) await state.leitstand.lauf(decodeURIComponent(treffer[2]));
+    else if (treffer[3]) await state.leitstand.prozess(decodeURIComponent(treffer[3]));
+    else await state.leitstand.offene();
+  }
+
+  // Beim Wechsel in Register oder Editor: Leitstand ausblenden und seine Adresse entfernen, damit derselbe Link wieder wirkt
+  function verlasseLeitstand() {
+    el.leitstandSeite.hidden = true;
+    if (LEITSTAND_HASH.test(window.location.hash)) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }
+
   function zeigeEditor() {
     if (state.ansicht === "editor") return;
+    verlasseLeitstand();
     state.ansicht = "editor";
     el.registerSeite.hidden = true;
     el.appMain.hidden = false;
@@ -1346,6 +1390,11 @@
 
   // Karte im Prozessregister (#p=<id>): Prozess im Editor öffnen; true, wenn die Adresse einen Prozess nannte
   async function oeffneAusHash() {
+    const leitstand = LEITSTAND_HASH.exec(window.location.hash);
+    if (leitstand) {
+      await zeigeLeitstand(leitstand);
+      return true;
+    }
     const treffer = /^#p=(.+)$/.exec(window.location.hash);
     if (!treffer) return false;
     const id = decodeURIComponent(treffer[1]);
@@ -1737,7 +1786,17 @@
     $("btn-erzeugen").addEventListener("click", modellErzeugen);
     $("btn-speichern").addEventListener("click", speichern);
     el.btnRegister.addEventListener("click", () => (state.ansicht === "register" ? zeigeEditor() : zeigeRegister()));
+    // Gleicher Link wie die aktuelle Adresse löst kein hashchange aus: dann direkt neu laden
+    for (const id of ["btn-leitstand", "btn-leitstand-offene"]) {
+      $(id).addEventListener("click", (event) => {
+        if (window.location.hash === "#leitstand") {
+          event.preventDefault();
+          zeigeLeitstand(LEITSTAND_HASH.exec("#leitstand"));
+        }
+      });
+    }
     $("btn-zum-editor").addEventListener("click", zeigeEditor);
+    $("btn-zum-register").addEventListener("click", zeigeRegister);
     $("btn-neu").addEventListener("click", () => neu());
     $("btn-oeffnen").addEventListener("click", oeffneDatei);
     $("btn-export").addEventListener("click", exportBpmn);

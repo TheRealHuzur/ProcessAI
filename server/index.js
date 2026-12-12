@@ -9,6 +9,7 @@ import { LlmError } from "./llm.js";
 import { erzeugeHandbuch, HandbuchFehler } from "./handbuch.js";
 import { verschrifte, SpracheFehler } from "./sprache.js";
 import { mcpRouter } from "./mcp.js";
+import { leitstandRouter, fristenRouter } from "./leitstand-api.js";
 import { beantworteFrage, ChatFehler, MAX_FRAGE } from "./chat.js";
 import { neuerKommentar, entscheide, KommentarFehler } from "./kommentare.js";
 
@@ -43,6 +44,8 @@ export function erstelleApp({ db, llm, sprache = verschrifte } = {}) {
 
   // Claude Desktop über MCP, eigener Zugang per MCP_TOKEN statt Passwort
   app.use("/api/mcp", mcpRouter({ db, llm }));
+  // Fällige Fristen des Leitstands für andere Programme, eigener Lesezugang per LEITSTAND_LESETOKEN statt Passwort
+  app.use("/api/leitstand/fristen", fristenRouter({ db }));
 
   app.use("/api", nurAngemeldet);
 
@@ -168,10 +171,17 @@ export function erstelleApp({ db, llm, sprache = verschrifte } = {}) {
     return bereich;
   };
 
+  // Im Atelier tragen die Prozesse dazu die Zahl ihrer Läufe im Leitstand (für die Karten)
   app.get("/api/arbeitsbereiche/:id/register", (req, res) => {
     const bereich = bereichOder404(req, res);
-    if (bereich) res.json(db.register(bereich.id));
+    if (!bereich) return;
+    const register = db.register(bereich.id);
+    const zahlen = db.leitstand.zahlenJeProzess();
+    res.json({ ...register, prozesse: register.prozesse.map((p) => ({ ...p, laeufe: zahlen.get(p.id) || { gesamt: 0, offen: 0 } })) });
   });
+
+  // Leitstand, nur lesend (geschrieben wird über MCP)
+  app.use("/api/leitstand", leitstandRouter({ db }));
 
   app.post("/api/arbeitsbereiche/:id/ordner", (req, res) => {
     const bereich = bereichOder404(req, res);
