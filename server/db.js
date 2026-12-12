@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { erstelleLeitstand } from "./leitstand.js";
 
 export const MIGRATIONEN = [
   `CREATE TABLE prozesse (
@@ -66,7 +67,81 @@ export const MIGRATIONEN = [
    CREATE UNIQUE INDEX idx_ordner_name ON ordner(arbeitsbereich_id, IFNULL(eltern_id, ''), name COLLATE NOCASE);
    ALTER TABLE prozesse ADD COLUMN ordner_id TEXT REFERENCES ordner(id);
    ALTER TABLE prozesse ADD COLUMN beschreibung TEXT NOT NULL DEFAULT '';
-   CREATE INDEX idx_prozesse_ordner ON prozesse(ordner_id);`
+   CREATE INDEX idx_prozesse_ordner ON prozesse(ordner_id);`,
+  // Leitstand (Phase 13, server/leitstand.js): Läufe, Bezüge, Verlauf, Wartepunkte.
+  // laeufe.prozess_id bewusst ohne Fremdschlüssel: Läufe überleben das Löschen des Prozesses, der Name ist festgehalten.
+  // status offen/abgeschlossen/abgebrochen; "läuft" oder "wartet" ergibt sich aus offenen Wartepunkten. Zeiten ISO, frist als Tag JJJJ-MM-TT.
+  `CREATE TABLE laeufe (
+     id TEXT PRIMARY KEY,
+     nummer INTEGER NOT NULL UNIQUE,
+     prozess_id TEXT NOT NULL,
+     prozess_name TEXT NOT NULL,
+     auftrag TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'offen' CHECK (status IN ('offen', 'abgeschlossen', 'abgebrochen')),
+     begonnen TEXT NOT NULL,
+     beendet TEXT,
+     version_beginn INTEGER,
+     aufruf_lauf_id TEXT REFERENCES laeufe(id),
+     aufruf_element_id TEXT,
+     aufruf_element_name TEXT NOT NULL DEFAULT '',
+     end_element_id TEXT,
+     end_element_name TEXT NOT NULL DEFAULT '',
+     ohne_korrektur INTEGER,
+     abschluss_notiz TEXT NOT NULL DEFAULT '',
+     letzter_eintrag TEXT NOT NULL,
+     erfasst TEXT NOT NULL
+   );
+   CREATE INDEX idx_laeufe_status ON laeufe(status, letzter_eintrag DESC);
+   CREATE INDEX idx_laeufe_prozess ON laeufe(prozess_id, begonnen DESC);
+   CREATE INDEX idx_laeufe_aufruf ON laeufe(aufruf_lauf_id);
+   CREATE TABLE lauf_bezuege (
+     lauf_id TEXT NOT NULL REFERENCES laeufe(id),
+     art TEXT NOT NULL COLLATE NOCASE,
+     wert TEXT NOT NULL COLLATE NOCASE,
+     PRIMARY KEY (lauf_id, art, wert)
+   );
+   CREATE INDEX idx_bezuege_wert ON lauf_bezuege(wert);
+   CREATE TABLE lauf_eintraege (
+     id TEXT PRIMARY KEY,
+     lauf_id TEXT NOT NULL REFERENCES laeufe(id),
+     nr INTEGER NOT NULL,
+     zeit TEXT NOT NULL,
+     erfasst TEXT NOT NULL,
+     art TEXT NOT NULL,
+     element_id TEXT,
+     element_name TEXT NOT NULL DEFAULT '',
+     version INTEGER,
+     text TEXT NOT NULL DEFAULT '',
+     wartepunkt_id TEXT,
+     aufgerufener_lauf_id TEXT,
+     erkannt_von TEXT NOT NULL DEFAULT '',
+     daten TEXT NOT NULL DEFAULT '',
+     UNIQUE (lauf_id, nr)
+   );
+   CREATE INDEX idx_eintraege_lauf ON lauf_eintraege(lauf_id, zeit);
+   CREATE INDEX idx_eintraege_wartepunkt ON lauf_eintraege(wartepunkt_id);
+   CREATE TABLE wartepunkte (
+     id TEXT PRIMARY KEY,
+     lauf_id TEXT NOT NULL REFERENCES laeufe(id),
+     element_id TEXT NOT NULL,
+     element_name TEXT NOT NULL DEFAULT '',
+     version INTEGER,
+     worauf TEXT NOT NULL,
+     merkmal TEXT NOT NULL DEFAULT '',
+     erkennung TEXT NOT NULL DEFAULT '',
+     frist TEXT NOT NULL,
+     bei_fristablauf TEXT NOT NULL DEFAULT '',
+     weiter_element_id TEXT,
+     weiter_element_name TEXT NOT NULL DEFAULT '',
+     status TEXT NOT NULL DEFAULT 'offen' CHECK (status IN ('offen', 'geschlossen')),
+     ergebnis TEXT,
+     gesetzt TEXT NOT NULL,
+     erfasst TEXT NOT NULL,
+     geschlossen TEXT,
+     schluss_notiz TEXT NOT NULL DEFAULT ''
+   );
+   CREATE INDEX idx_wartepunkte_offen ON wartepunkte(status, frist);
+   CREATE INDEX idx_wartepunkte_lauf ON wartepunkte(lauf_id);`
 ];
 
 // Prozessregister: Ordnerebenen, Länge von Ordnernamen und Kurzbeschreibung (wie im Portal-Modul Modellierung)
@@ -210,7 +285,7 @@ function createRepository(db) {
     return t;
   }
 
-  return {
+  const repo = {
     // Ohne Angabe alle Prozesse, sonst nur die eines Arbeitsbereichs
     listeProzesse({ arbeitsbereichId = null } = {}) {
       return arbeitsbereichId ? stmts.listeBereich.all(arbeitsbereichId) : stmts.liste.all();
@@ -395,4 +470,7 @@ function createRepository(db) {
       db.close();
     }
   };
+  // Laufbuch (Phase 13); liest Prozesse über das Repository
+  repo.leitstand = erstelleLeitstand(db, { holeProzess: (id) => repo.holeProzess(id) });
+  return repo;
 }

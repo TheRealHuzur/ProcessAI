@@ -12,6 +12,7 @@ import { LlmError } from "./llm.js";
 import { erzeugeHandbuch, HandbuchFehler } from "./handbuch.js";
 import { PPWissen } from "./wissen.js";
 import { leseModellAusXml, neuesModdle } from "./modell-lesen.js";
+import { LeitstandFehler, FREIE_ARTEN, WARTE_ERGEBNISSE, STAENDE } from "./leitstand.js";
 import { OrdnerFehler, ordnerNameAus, kurzbeschreibungAus, bereichsName, MAX_BEREICH_NAME, MAX_ORDNER_TIEFE, MAX_KURZBESCHREIBUNG, STANDARD_BEREICH } from "./db.js";
 
 const PROTOKOLLE = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -24,7 +25,8 @@ Jede Speicherung ist eine neue Version, alte Versionen bleiben erhalten (version
 Zwei Wege zum Modell: prozess_erzeugen und prozess_aendern lassen die KI der App arbeiten. modell_speichern nimmt ein Modell, das du selbst baust; lies dafür vorher anleitung_lesen.
 Vor jeder Änderung prozess_lesen. modell_speichern und prozess_aendern ordnen das Diagramm neu an. arbeitshilfen_setzen ändert nur die Angaben an Schritten und lässt die Anordnung stehen.
 Prozesse liegen in Arbeitsbereichen (arbeitsbereiche_auflisten, arbeitsbereich_anlegen). Neue Prozesse ohne arbeitsbereich_id landen im Bereich "Allgemein"; prozess_verschieben legt einen Prozess in einen anderen Bereich.
-Jeder Bereich hat ein Prozessregister: Ordner bis ${MAX_ORDNER_TIEFE} Ebenen und je Prozess eine kurzbeschreibung für die Karte (register_lesen). Die kurzbeschreibung ist nicht die Arbeitshilfe (die heißt im Modell "beschreibung"). prozess_einordnen setzt Ordner und kurzbeschreibung ohne neue Version.`;
+Jeder Bereich hat ein Prozessregister: Ordner bis ${MAX_ORDNER_TIEFE} Ebenen und je Prozess eine kurzbeschreibung für die Karte (register_lesen). Die kurzbeschreibung ist nicht die Arbeitshilfe (die heißt im Modell "beschreibung"). prozess_einordnen setzt Ordner und kurzbeschreibung ohne neue Version.
+Leitstand: Arbeitest du einen Prozess ab (z. B. aus dem Bereich Workbuddy), führe ein Laufbuch. lauf_anlegen zu Beginn, unterwegs lauf_eintragen (Schritt erledigt, Entscheidung, Zwischenstand, Notiz) mit element_id aus prozess_lesen. Wartet der Lauf, wartepunkt_setzen mit Frist (Pflicht); geht es weiter, wartepunkt_schliessen und lauf_fortsetzen (immer mit der neuesten Prozessversion). Ruft ein Prozess einen anderen auf, aufruf_starten: der Aufruf ist ein eigener Lauf. Am Ende lauf_abschliessen (Endereignis, ohne_korrektur, Notiz) oder lauf_abbrechen. Der Leitstand führt Buch und steuert nicht; es gibt kein Löschen. Offenes zeigen laeufe_suchen, wartepunkte_suchen und fristen_faellig.`;
 
 export class WerkzeugFehler extends Error {}
 
@@ -732,13 +734,20 @@ ${systemPrompt()}`
     {
       name: "prozess_loeschen",
       title: "Prozess endgültig löschen",
-      description: "Löscht einen Prozess mit allen Versionen endgültig. Lässt sich nicht rückgängig machen. Nur auf ausdrücklichen Wunsch verwenden.",
+      description: "Löscht einen Prozess mit allen Versionen endgültig. Lässt sich nicht rückgängig machen. Nur auf ausdrücklichen Wunsch verwenden. Läufe im Leitstand bleiben erhalten; laeufe_des_prozesses zeigt vorher, ob es welche gibt.",
       inputSchema: { type: "object", properties: { prozess_id: PROZESS_ID }, required: ["prozess_id"] },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       run: async (args) => {
         const { prozess } = ladeStand(db, args.prozess_id);
+        const laeufe = db.leitstand.anzahlLaeufe(prozess.id);
         db.loescheProzess(prozess.id);
-        return { geloescht: true, prozess_id: prozess.id, name: prozess.name, versionen: prozess.versionen.length };
+        return {
+          geloescht: true,
+          prozess_id: prozess.id,
+          name: prozess.name,
+          versionen: prozess.versionen.length,
+          ...(laeufe ? { hinweis: `${laeufe} Lauf/Läufe im Leitstand bleiben mit dem Prozessnamen erhalten; ihre Elemente lassen sich nicht mehr prüfen.` } : {})
+        };
       }
     },
     {
@@ -761,6 +770,268 @@ ${systemPrompt()}`
       inputSchema: { type: "object", properties: {} },
       annotations: NUR_LESEN,
       run: async () => ({ modelle: verfuegbareModelle().map(({ id, label }) => ({ id, label })) })
+    },
+    ...leitstandWerkzeuge(db)
+  ];
+}
+
+// ---------- Leitstand (Phase 13) ----------
+
+const LAUF_ID = { type: "string", description: "Lauf: id oder Nummer wie \"L-12\" (aus laeufe_suchen oder lauf_anlegen)" };
+const WARTEPUNKT_ID = { type: "string", description: "wartepunkt_id aus lauf_lesen, wartepunkte_suchen oder fristen_faellig" };
+const ELEMENT_ID = (wozu) => ({ type: "string", description: `${wozu}: id eines Elements aus prozess_lesen (neueste Version)` });
+const BEZUEGE = {
+  type: "array",
+  description: "Bezüge des Laufs, frei und ungeprüft, z. B. [{\"art\": \"Vorgangsakte\", \"wert\": \"VA-0076\"}, {\"art\": \"Angebot\", \"wert\": \"2026-16\"}]",
+  items: { type: "object", properties: { art: { type: "string" }, wert: { type: "string" } }, required: ["art", "wert"] }
+};
+const TAG = (wozu) => ({ type: "string", description: `${wozu} als Tag JJJJ-MM-TT (Berliner Zeit)` });
+const MAX = { type: "integer", minimum: 1, maximum: 200, description: "Höchstzahl der Treffer, Standard 50" };
+
+function leitstandWerkzeuge(db) {
+  const ls = db.leitstand;
+  return [
+    {
+      name: "lauf_anlegen",
+      title: "Leitstand: Lauf anlegen",
+      description: "Beginnt einen Lauf im Leitstand: Du arbeitest einen Prozess für einen Auftrag ab. Die Prozessversion setzt der Leitstand selbst (immer die neueste). Für den Aufruf eines anderen Prozesses aus einem Lauf heraus aufruf_starten nehmen. beginn nur zum Nachtragen eines Laufs, der schon früher begann.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          prozess_id: PROZESS_ID,
+          auftrag: { type: "string", description: "Der Auftrag in einem Satz, z. B. „Angebot für die Stadt Paderborn erstellen“" },
+          bezuege: BEZUEGE,
+          beginn: { type: "string", description: "Nur zum Nachtragen: Tag (JJJJ-MM-TT) oder Zeitpunkt (ISO), nicht in der Zukunft; ohne Angabe jetzt" },
+          text: { type: "string", description: "Optionaler Text zum ersten Eintrag; ohne Angabe der Auftrag" }
+        },
+        required: ["prozess_id", "auftrag"]
+      },
+      annotations: SCHREIBEN,
+      run: async (a) => ls.laufAnlegen({ prozessId: textAus(a.prozess_id), auftrag: a.auftrag, bezuege: a.bezuege, beginn: a.beginn, text: a.text })
+    },
+    {
+      name: "aufruf_starten",
+      title: "Leitstand: Aufruf eines anderen Prozesses starten",
+      description: "Ein Lauf ruft an einem Schritt einen anderen Prozess auf (z. B. „Angebot erstellen“ ruft „Mail beantworten“). Legt dafür einen eigenen Lauf an, der den aufrufenden Lauf und Schritt trägt, und vermerkt den Aufruf im aufrufenden Lauf. Endet der aufgerufene Lauf, steht „Aufruf beendet“ automatisch im aufrufenden.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          lauf_id: { ...LAUF_ID, description: "Der aufrufende Lauf (id oder L-Nummer)" },
+          element_id: ELEMENT_ID("Der aufrufende Schritt im Prozess des aufrufenden Laufs"),
+          prozess_id: { type: "string", description: "id des aufgerufenen Prozesses aus prozesse_auflisten" },
+          auftrag: { type: "string", description: "Auftrag des aufgerufenen Laufs in einem Satz" },
+          bezuege: BEZUEGE,
+          text: { type: "string", description: "Optionaler Text zum ersten Eintrag des aufgerufenen Laufs" }
+        },
+        required: ["lauf_id", "element_id", "prozess_id", "auftrag"]
+      },
+      annotations: SCHREIBEN,
+      run: async (a) => ls.aufrufStarten({ laufId: a.lauf_id, elementId: a.element_id, prozessId: textAus(a.prozess_id), auftrag: a.auftrag, bezuege: a.bezuege, text: a.text })
+    },
+    {
+      name: "lauf_eintragen",
+      title: "Leitstand: Verlaufseintrag schreiben",
+      description: `Schreibt einen Eintrag in den Verlauf eines offenen Laufs. Arten: ${FREIE_ARTEN.join(", ")}. schritt_erledigt und entscheidung brauchen element_id (bei entscheidung das Gateway, im text der gewählte Weg). Warten, Treffer, Fortsetzen, Aufrufe und das Ende haben eigene Werkzeuge. Die Prozessversion setzt der Leitstand.`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          lauf_id: LAUF_ID,
+          art: { type: "string", enum: FREIE_ARTEN },
+          element_id: ELEMENT_ID("Betroffenes Element"),
+          text: { type: "string", description: "Freier Text: was getan, entschieden oder festgestellt wurde. Pflicht ohne element_id." },
+          zeitpunkt: { type: "string", description: "Nur zum Nachtragen: Tag (JJJJ-MM-TT) oder Zeitpunkt (ISO), nicht in der Zukunft; ohne Angabe jetzt" }
+        },
+        required: ["lauf_id", "art"]
+      },
+      annotations: SCHREIBEN,
+      run: async (a) => ls.eintragen({ laufId: a.lauf_id, art: a.art, elementId: a.element_id, text: a.text, zeitpunkt: a.zeitpunkt })
+    },
+    {
+      name: "lauf_bezug_setzen",
+      title: "Leitstand: Bezug ergänzen oder entfernen",
+      description: "Ergänzt einen Bezug (freie Kennung mit Art und Wert, z. B. Angebot 2026-16) an einem offenen Lauf oder entfernt ihn mit entfernen: true. Steht im Verlauf.",
+      inputSchema: {
+        type: "object",
+        properties: { lauf_id: LAUF_ID, art: { type: "string" }, wert: { type: "string" }, entfernen: { type: "boolean", description: "true entfernt den Bezug" } },
+        required: ["lauf_id", "art", "wert"]
+      },
+      annotations: SCHREIBEN,
+      run: async (a) => ls.setzeBezug({ laufId: a.lauf_id, art: a.art, wert: a.wert, entfernen: a.entfernen === true })
+    },
+    {
+      name: "lauf_fortsetzen",
+      title: "Leitstand: Lauf fortsetzen",
+      description: "Vermerkt, dass du einen Lauf wieder aufnimmst, mit der neuesten Prozessversion. hinweise melden, wenn sich die Version seit dem letzten Eintrag geändert hat oder eine Wartestelle dort fehlt; dann vorher prozess_lesen. Einen erfüllten Wartepunkt schließt du mit wartepunkt_schliessen.",
+      inputSchema: {
+        type: "object",
+        properties: { lauf_id: LAUF_ID, element_id: ELEMENT_ID("Optional: Stelle, an der es weitergeht"), text: { type: "string", description: "Optional: Anlass, z. B. „Antwort von Paderborn eingegangen“" } },
+        required: ["lauf_id"]
+      },
+      annotations: SCHREIBEN,
+      run: async (a) => ls.fortsetzen({ laufId: a.lauf_id, elementId: a.element_id, text: a.text })
+    },
+    {
+      name: "lauf_abschliessen",
+      title: "Leitstand: Lauf abschließen",
+      description: "Schließt einen Lauf mit dem erreichten Endereignis ab. ohne_korrektur: true, wenn der Lauf ohne Korrektur durch Patrick durchlief; notiz kurz dazu. Offene Wartepunkte entfallen mit; aufgerufene Läufe bleiben, wie sie sind (hinweise nennen offene).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          lauf_id: LAUF_ID,
+          endereignis_id: ELEMENT_ID("Erreichtes Endereignis (typ \"ende\")"),
+          ohne_korrektur: { type: "boolean", description: "true: ohne Korrektur durch Patrick durchgelaufen; false: Patrick hat korrigiert" },
+          notiz: { type: "string", description: "Kurze Notiz zum Abschluss, z. B. was korrigiert wurde" }
+        },
+        required: ["lauf_id", "endereignis_id", "ohne_korrektur", "notiz"]
+      },
+      annotations: SCHREIBEN,
+      run: async (a) => ls.abschliessen({ laufId: a.lauf_id, endereignisId: a.endereignis_id, ohneKorrektur: a.ohne_korrektur, notiz: a.notiz })
+    },
+    {
+      name: "lauf_abbrechen",
+      title: "Leitstand: Lauf abbrechen",
+      description: "Bricht einen Lauf ab (es gibt kein Löschen). Die Auswertung zählt abgebrochene Läufe getrennt. Offene Wartepunkte entfallen mit.",
+      inputSchema: { type: "object", properties: { lauf_id: LAUF_ID, grund: { type: "string", description: "Warum der Lauf abgebrochen wird" } }, required: ["lauf_id", "grund"] },
+      annotations: SCHREIBEN,
+      run: async (a) => ls.abbrechen({ laufId: a.lauf_id, grund: a.grund })
+    },
+    {
+      name: "wartepunkt_setzen",
+      title: "Leitstand: Wartepunkt setzen",
+      description: "Der Lauf wartet an einem Element auf jemanden oder etwas. Kein Warten ohne Frist. Ein Lauf kann mehrere offene Wartepunkte haben (parallele Zweige). Solange einer offen ist, steht der Lauf auf „wartet“. Fällige Fristen zeigt fristen_faellig.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          lauf_id: LAUF_ID,
+          element_id: ELEMENT_ID("Element, an dem gewartet wird"),
+          worauf: { type: "string", description: "Auf wen oder was gewartet wird, z. B. „Antwort der Stadt Paderborn auf das Angebot“" },
+          merkmal: { type: "string", description: "Hartes Merkmal zur Vorauswahl, z. B. Aktenzeichen, Angebotsnummer oder Organisation" },
+          erkennung: { type: "string", description: "Ein Satz, woran man das Ereignis erkennt" },
+          frist: TAG("Frist (Pflicht)"),
+          bei_fristablauf: { type: "string", description: "Was laut Modell bei Fristablauf folgt" },
+          weiter_bei_element_id: ELEMENT_ID("Stelle, an der es nach dem Ereignis weitergeht"),
+          seit: { type: "string", description: "Nur zum Nachtragen: seit wann gewartet wird, Tag (JJJJ-MM-TT) oder Zeitpunkt (ISO); ohne Angabe jetzt" }
+        },
+        required: ["lauf_id", "element_id", "worauf", "frist"]
+      },
+      annotations: SCHREIBEN,
+      run: async (a) => ls.wartepunktSetzen({ laufId: a.lauf_id, elementId: a.element_id, worauf: a.worauf, merkmal: a.merkmal, erkennung: a.erkennung, frist: a.frist, beiFristablauf: a.bei_fristablauf, weiterBeiElementId: a.weiter_bei_element_id, seit: a.seit })
+    },
+    {
+      name: "wartepunkt_aendern",
+      title: "Leitstand: Wartepunkt ändern",
+      description: "Ändert Angaben eines offenen Wartepunkts, vor allem die Frist. Nur übergebene Felder ändern sich. Im Verlauf steht die alte und die neue Frist. Nach einer Verlängerung gilt die Fälligkeit als neu (Wartepunkt-ID und Frist zusammen).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          wartepunkt_id: WARTEPUNKT_ID,
+          frist: TAG("Neue Frist"),
+          worauf: { type: "string" },
+          merkmal: { type: "string" },
+          erkennung: { type: "string" },
+          bei_fristablauf: { type: "string" },
+          weiter_bei_element_id: ELEMENT_ID("Neue Stelle zum Weitermachen; \"\" entfernt sie"),
+          grund: { type: "string", description: "Warum geändert wird, z. B. „Paderborn bittet um zwei Wochen mehr“" }
+        },
+        required: ["wartepunkt_id"]
+      },
+      annotations: SCHREIBEN,
+      run: async (a) => ls.wartepunktAendern({ wartepunktId: a.wartepunkt_id, frist: a.frist, worauf: a.worauf, merkmal: a.merkmal, erkennung: a.erkennung, beiFristablauf: a.bei_fristablauf, weiterBeiElementId: a.weiter_bei_element_id, grund: a.grund })
+    },
+    {
+      name: "wartepunkt_schliessen",
+      title: "Leitstand: Wartepunkt schließen",
+      description: `Schließt einen offenen Wartepunkt. ergebnis: ${WARTE_ERGEBNISSE.join(", ")}. Danach mit lauf_fortsetzen weitermachen. Ein Treffer schließt nie von selbst.`,
+      inputSchema: {
+        type: "object",
+        properties: { wartepunkt_id: WARTEPUNKT_ID, ergebnis: { type: "string", enum: WARTE_ERGEBNISSE }, text: { type: "string", description: "Was eingetroffen ist oder warum das Warten endet" } },
+        required: ["wartepunkt_id", "ergebnis", "text"]
+      },
+      annotations: SCHREIBEN,
+      run: async (a) => ls.wartepunktSchliessen({ wartepunktId: a.wartepunkt_id, ergebnis: a.ergebnis, text: a.text })
+    },
+    {
+      name: "treffer_vermerken",
+      title: "Leitstand: Treffer vermerken",
+      description: "Vermerkt einen möglichen Treffer zu einem Wartepunkt, z. B. eine Mail, die passen könnte. Ein Treffer ist ein Hinweis: der Wartepunkt bleibt offen, bis du ihn prüfst und mit wartepunkt_schliessen schließt.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          wartepunkt_id: WARTEPUNKT_ID,
+          erkannt_von: { type: "string", description: "Wer den Treffer erkannt hat, z. B. „claude“ oder später ein anderer Kanal" },
+          text: { type: "string", description: "Was gefunden wurde und wo" }
+        },
+        required: ["wartepunkt_id", "erkannt_von", "text"]
+      },
+      annotations: SCHREIBEN,
+      run: async (a) => ls.trefferVermerken({ wartepunktId: a.wartepunkt_id, erkanntVon: a.erkannt_von, text: a.text })
+    },
+    {
+      name: "lauf_lesen",
+      title: "Leitstand: Lauf mit Verlauf lesen",
+      description: "Ein Lauf mit Stand, Bezügen, Herkunft, aufgerufenen Läufen, allen Wartepunkten und dem Verlauf in zeitlicher Folge (je Eintrag Zeitpunkt, Art, Element, Prozessversion, Text).",
+      inputSchema: { type: "object", properties: { lauf_id: LAUF_ID }, required: ["lauf_id"] },
+      annotations: NUR_LESEN,
+      run: async (a) => ls.lauf(a.lauf_id)
+    },
+    {
+      name: "laeufe_suchen",
+      title: "Leitstand: Läufe auflisten und suchen",
+      description: `Läufe mit Stand, Bezügen, worauf sie warten, Herkunft und Datum des letzten Eintrags, zuletzt bewegte zuerst. stand: offen (Standard, läuft und wartet), alle oder einer von ${STAENDE.join(", ")}. bezug, merkmal und text suchen als Teilwort ohne Rücksicht auf Groß- und Kleinschreibung.`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          stand: { type: "string", enum: ["offen", "alle", ...STAENDE] },
+          prozess_id: { type: "string", description: "Nur Läufe dieses Prozesses" },
+          bezug: { type: "string", description: "Wert oder „Art Wert“ eines Bezugs, z. B. VA-0076" },
+          merkmal: { type: "string", description: "Merkmal eines Wartepunkts" },
+          text: { type: "string", description: "Sucht in Auftrag, Prozessname, Bezügen, Wartepunkten und Verlauf" },
+          max: MAX
+        }
+      },
+      annotations: NUR_LESEN,
+      run: async (a) => ({ laeufe: ls.suchen({ stand: a.stand, prozessId: textAus(a.prozess_id), bezug: textAus(a.bezug), merkmal: textAus(a.merkmal), text: textAus(a.text), max: a.max }) })
+    },
+    {
+      name: "wartepunkte_suchen",
+      title: "Leitstand: Wartepunkte auflisten und suchen",
+      description: "Offene Wartepunkte (mit nur_offen: false auch geschlossene) mit Lauf, Bezügen, Frist und Zahl der Treffer, früheste Frist zuerst. Zum Abgleich, ob ein Ereignis zu einem wartenden Lauf passt: nach merkmal, bezug oder text suchen.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          merkmal: { type: "string" },
+          bezug: { type: "string" },
+          text: { type: "string", description: "Sucht in worauf, Merkmal, Erkennung, Element und Auftrag" },
+          nur_offen: { type: "boolean", description: "Standard true" },
+          max: MAX
+        }
+      },
+      annotations: NUR_LESEN,
+      run: async (a) => ({ wartepunkte: ls.wartepunkteSuchen({ merkmal: textAus(a.merkmal), bezug: textAus(a.bezug), text: textAus(a.text), nurOffen: a.nur_offen !== false, max: a.max }) })
+    },
+    {
+      name: "fristen_faellig",
+      title: "Leitstand: fällige Fristen",
+      description: "Offene Wartepunkte offener Läufe, deren Frist bis zum Tag bis (Standard heute, Berliner Zeit) erreicht ist, mit allem, was für ein To-do nötig ist.",
+      inputSchema: { type: "object", properties: { bis: TAG("Bis einschließlich") } },
+      annotations: NUR_LESEN,
+      run: async (a) => ls.faelligeFristen({ bis: a.bis })
+    },
+    {
+      name: "laeufe_des_prozesses",
+      title: "Leitstand: Läufe eines Prozesses",
+      description: "Alle Läufe eines Prozesses, auch abgeschlossene und abgebrochene, neueste zuerst, mit Gesamtzahl. Geht auch für gelöschte Prozesse (prozess_id aus einem Lauf).",
+      inputSchema: { type: "object", properties: { prozess_id: PROZESS_ID, max: MAX }, required: ["prozess_id"] },
+      annotations: NUR_LESEN,
+      run: async (a) => ls.laeufeDesProzesses(textAus(a.prozess_id), { max: a.max })
+    },
+    {
+      name: "leitstand_auswertung",
+      title: "Leitstand: Auswertung",
+      description: "Wie oft welcher Prozess lief (offen, abgeschlossen, abgebrochen getrennt; abgeschlossene mit und ohne Korrektur) und wie oft er von welchem Prozess an welchem Schritt aufgerufen wurde.",
+      inputSchema: { type: "object", properties: { seit: TAG("Nur Läufe, die ab diesem Tag begannen") } },
+      annotations: NUR_LESEN,
+      run: async (a) => ls.auswertung({ seit: a.seit })
     }
   ];
 }
@@ -781,7 +1052,7 @@ async function rufeWerkzeug(werkzeug, args, kontext) {
     const text = typeof ergebnis === "string" ? ergebnis : JSON.stringify(ergebnis, null, 2);
     return { content: [{ type: "text", text }], isError: false };
   } catch (error) {
-    const bekannt = error instanceof WerkzeugFehler || error instanceof LlmError || error instanceof OrdnerFehler;
+    const bekannt = error instanceof WerkzeugFehler || error instanceof LlmError || error instanceof OrdnerFehler || error instanceof LeitstandFehler;
     if (!bekannt) console.error(`MCP-Werkzeug ${werkzeug.name} fehlgeschlagen:`, error);
     return { content: [{ type: "text", text: bekannt ? error.message : `Unerwarteter Fehler: ${error.message}` }], isError: true };
   }

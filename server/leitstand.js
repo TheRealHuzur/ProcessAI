@@ -1,0 +1,691 @@
+// Leitstand (Phase 13): Laufbuch für Prozesse, die Claude abarbeitet. Führt Buch, steuert nicht.
+// Ein Lauf hat Bezüge (freie Kennungen), einen Verlauf und Wartepunkte (Frist Pflicht, ein Tag in Berliner Zeit).
+// Stand wird abgeleitet: "wartet", solange ein Wartepunkt offen ist, sonst "laeuft"; abgeschlossen und abgebrochen sind ausdrücklich.
+// Läufe hängen nicht fest am Prozess (kein Fremdschlüssel): Sie überleben das Löschen, der Prozessname ist festgehalten.
+// Elemente werden gegen die neueste Version des Prozesses geprüft, ihr Name wird festgehalten; die Version setzt der Leitstand selbst.
+// Tabellen: Migration 5 in server/db.js. Nur im Atelier; das Portal-Image enthält server/ nicht.
+import crypto from "node:crypto";
+import { neuesModdle } from "./modell-lesen.js";
+
+export class LeitstandFehler extends Error {}
+
+// Arten im Verlauf. frei: über lauf_eintragen schreibbar; element: Element des Modells nötig.
+// Die übrigen schreibt der Leitstand selbst über das passende Werkzeug. Neue Arten nur hier ergänzen (keine Migration nötig).
+export const ARTEN = {
+  begonnen: { name: "Lauf begonnen" },
+  schritt_erledigt: { name: "Schritt erledigt", frei: true, element: true },
+  entscheidung: { name: "Entscheidung an einem Gateway", frei: true, element: true },
+  zwischenstand: { name: "Zwischenstand", frei: true },
+  notiz: { name: "Notiz", frei: true },
+  wartet: { name: "Wartet" },
+  frist_geaendert: { name: "Frist geändert" },
+  wartepunkt_geaendert: { name: "Wartepunkt geändert" },
+  treffer: { name: "Treffer" },
+  warten_beendet: { name: "Warten beendet" },
+  fortgesetzt: { name: "Fortgesetzt" },
+  aufruf_gestartet: { name: "Aufruf gestartet" },
+  aufruf_beendet: { name: "Aufruf beendet" },
+  bezug: { name: "Bezug geändert" },
+  abgeschlossen: { name: "Lauf abgeschlossen" },
+  abgebrochen: { name: "Lauf abgebrochen" }
+};
+export const FREIE_ARTEN = Object.keys(ARTEN).filter((a) => ARTEN[a].frei);
+
+// Wie ein Wartepunkt endet
+export const WARTE_ERGEBNISSE = ["eingetroffen", "fristablauf", "entfallen"];
+
+export const STAENDE = ["laeuft", "wartet", "abgeschlossen", "abgebrochen"];
+
+const MAX_AUFTRAG = 300;
+const MAX_TEXT = 4000;
+const MAX_KURZ = 300;
+const MAX_TREFFER_LISTE = 200;
+
+// ---------- Hilfen ----------
+
+function jetzt() {
+  return new Date().toISOString();
+}
+
+// Tag in Berliner Zeit als JJJJ-MM-TT
+export function berlinerTag(datum = new Date()) {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(datum);
+}
+
+function text(wert, { feld, max = MAX_TEXT, pflicht = false, mehrzeilig = true } = {}) {
+  let t = wert == null ? "" : String(wert);
+  t = t.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
+  t = mehrzeilig ? t.replace(/\n{3,}/g, "\n\n").trim() : t.replace(/\s+/g, " ").trim();
+  if (pflicht && !t) throw new LeitstandFehler(`Bitte ${feld} angeben.`);
+  if (t.length > max) throw new LeitstandFehler(`${feld} ist zu lang (höchstens ${max} Zeichen).`);
+  return t;
+}
+
+// Gültiger Kalendertag JJJJ-MM-TT
+export function tagAus(wert, feld = "frist") {
+  const t = String(wert ?? "").trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(t);
+  const d = m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : null;
+  if (!d || d.getUTCFullYear() !== +m[1] || d.getUTCMonth() !== +m[2] - 1 || d.getUTCDate() !== +m[3]) {
+    throw new LeitstandFehler(`${feld} muss ein Tag im Format JJJJ-MM-TT sein, z. B. 2027-01-01.`);
+  }
+  return t;
+}
+
+// Zeitpunkt zum Nachtragen: Tag (JJJJ-MM-TT, gespeichert als 12:00 UTC dieses Tages) oder ISO-Zeitpunkt; nie in der Zukunft
+function zeitpunktAus(wert, feld) {
+  if (wert == null || wert === "") return null;
+  const t = String(wert).trim();
+  const nun = jetzt();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) {
+    const tag = tagAus(t, feld);
+    if (tag > berlinerTag()) throw new LeitstandFehler(`${feld} liegt in der Zukunft. Nachtragen geht nur für Vergangenes.`);
+    const iso = `${tag}T12:00:00.000Z`;
+    return iso > nun ? nun : iso;
+  }
+  const d = new Date(t);
+  if (!/^\d{4}-\d{2}-\d{2}T/.test(t) || Number.isNaN(d.getTime())) throw new LeitstandFehler(`${feld} muss ein Tag (JJJJ-MM-TT) oder ein Zeitpunkt (ISO 8601) sein.`);
+  if (d.getTime() > Date.now() + 5 * 60 * 1000) throw new LeitstandFehler(`${feld} liegt in der Zukunft. Nachtragen geht nur für Vergangenes.`);
+  const iso = d.toISOString();
+  return iso > nun ? nun : iso;
+}
+
+function bezuegeAus(wert) {
+  if (wert == null || wert === "") return [];
+  if (typeof wert === "string") {
+    try {
+      wert = JSON.parse(wert);
+    } catch {
+      throw new LeitstandFehler("bezuege ist kein gültiges JSON.");
+    }
+  }
+  if (!Array.isArray(wert)) throw new LeitstandFehler('bezuege muss eine Liste sein, z. B. [{ "art": "Vorgangsakte", "wert": "VA-0076" }].');
+  const gesehen = new Set();
+  const ergebnis = [];
+  for (const b of wert) {
+    const art = text(b?.art, { feld: "art des Bezugs", max: 60, pflicht: true, mehrzeilig: false });
+    const w = text(b?.wert, { feld: "wert des Bezugs", max: 120, pflicht: true, mehrzeilig: false });
+    const schluessel = `${art.toLowerCase()}\u0000${w.toLowerCase()}`;
+    if (gesehen.has(schluessel)) continue;
+    gesehen.add(schluessel);
+    ergebnis.push({ art, wert: w });
+  }
+  return ergebnis;
+}
+
+// Alle Flussknoten eines BPMN-XML (auch in Teilprozessen): id → { name, typ }
+async function elementeAusXml(xml) {
+  const { rootElement } = await neuesModdle().fromXML(xml);
+  const elemente = new Map();
+  const besucht = new Set();
+  const gehe = (obj) => {
+    if (!obj || typeof obj !== "object" || besucht.has(obj)) return;
+    besucht.add(obj);
+    if (typeof obj.$instanceOf === "function" && obj.$instanceOf("bpmn:FlowNode") && obj.id) {
+      elemente.set(obj.id, { name: (obj.name || "").replace(/\s+/g, " ").trim(), typ: obj.$type, ende: obj.$instanceOf("bpmn:EndEvent") });
+    }
+    for (const kind of obj.flowElements || []) gehe(kind);
+  };
+  for (const r of rootElement.rootElements || []) gehe(r);
+  return elemente;
+}
+
+function likeMuster(wert) {
+  return `%${String(wert).replace(/[\\%_]/g, (z) => `\\${z}`)}%`;
+}
+
+// ---------- Leitstand ----------
+
+// db: DatabaseSync; holeProzess: aus dem Repository (Prozess mit neuester Version unter "aktuell")
+export function erstelleLeitstand(db, { holeProzess }) {
+  const s = {
+    neuerLauf: db.prepare(`
+      INSERT INTO laeufe (id, nummer, prozess_id, prozess_name, auftrag, status, begonnen, version_beginn, aufruf_lauf_id, aufruf_element_id, aufruf_element_name, letzter_eintrag, erfasst)
+      VALUES (?, (SELECT COALESCE(MAX(nummer), 0) + 1 FROM laeufe), ?, ?, ?, 'offen', ?, ?, ?, ?, ?, ?, ?)`),
+    lauf: db.prepare("SELECT * FROM laeufe WHERE id = ?"),
+    laufNummer: db.prepare("SELECT * FROM laeufe WHERE nummer = ?"),
+    laufEnde: db.prepare(`
+      UPDATE laeufe SET status = ?, beendet = ?, end_element_id = ?, end_element_name = ?, ohne_korrektur = ?, abschluss_notiz = ?
+      WHERE id = ? AND status = 'offen'`),
+    laufBeruehrt: db.prepare("UPDATE laeufe SET letzter_eintrag = MAX(letzter_eintrag, ?) WHERE id = ?"),
+    prozessName: db.prepare("UPDATE laeufe SET prozess_name = ? WHERE prozess_id = ? AND prozess_name <> ?"),
+    bezuege: db.prepare("SELECT art, wert FROM lauf_bezuege WHERE lauf_id = ? ORDER BY art COLLATE NOCASE, wert COLLATE NOCASE"),
+    bezugNeu: db.prepare("INSERT OR IGNORE INTO lauf_bezuege (lauf_id, art, wert) VALUES (?, ?, ?)"),
+    bezugWeg: db.prepare("DELETE FROM lauf_bezuege WHERE lauf_id = ? AND art = ? COLLATE NOCASE AND wert = ? COLLATE NOCASE"),
+    neuerEintrag: db.prepare(`
+      INSERT INTO lauf_eintraege (id, lauf_id, nr, zeit, erfasst, art, element_id, element_name, version, text, wartepunkt_id, aufgerufener_lauf_id, erkannt_von, daten)
+      VALUES (?, ?, (SELECT COALESCE(MAX(nr), 0) + 1 FROM lauf_eintraege WHERE lauf_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    eintraege: db.prepare("SELECT * FROM lauf_eintraege WHERE lauf_id = ? ORDER BY zeit, nr"),
+    letzteVersionImLauf: db.prepare("SELECT version FROM lauf_eintraege WHERE lauf_id = ? AND version IS NOT NULL ORDER BY nr DESC LIMIT 1"),
+    neuerWartepunkt: db.prepare(`
+      INSERT INTO wartepunkte (id, lauf_id, element_id, element_name, version, worauf, merkmal, erkennung, frist, bei_fristablauf, weiter_element_id, weiter_element_name, status, gesetzt, erfasst)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'offen', ?, ?)`),
+    wartepunkt: db.prepare("SELECT * FROM wartepunkte WHERE id = ?"),
+    wartepunkteLauf: db.prepare("SELECT * FROM wartepunkte WHERE lauf_id = ? ORDER BY gesetzt, erfasst"),
+    offeneWartepunkteLauf: db.prepare("SELECT * FROM wartepunkte WHERE lauf_id = ? AND status = 'offen' ORDER BY frist"),
+    wartepunktAendern: db.prepare(`
+      UPDATE wartepunkte SET worauf = ?, merkmal = ?, erkennung = ?, frist = ?, bei_fristablauf = ?, weiter_element_id = ?, weiter_element_name = ?
+      WHERE id = ? AND status = 'offen'`),
+    wartepunktSchliessen: db.prepare("UPDATE wartepunkte SET status = 'geschlossen', ergebnis = ?, geschlossen = ?, schluss_notiz = ? WHERE id = ? AND status = 'offen'"),
+    trefferZahl: db.prepare("SELECT COUNT(*) AS n FROM lauf_eintraege WHERE wartepunkt_id = ? AND art = 'treffer'"),
+    kinder: db.prepare("SELECT * FROM laeufe WHERE aufruf_lauf_id = ? ORDER BY begonnen, nummer"),
+    laeufeProzess: db.prepare("SELECT * FROM laeufe WHERE prozess_id = ? ORDER BY begonnen DESC, nummer DESC LIMIT ?"),
+    anzahlLaeufeProzess: db.prepare("SELECT COUNT(*) AS n FROM laeufe WHERE prozess_id = ?"),
+    faellig: db.prepare(`
+      SELECT w.*, l.nummer, l.prozess_id, l.prozess_name, l.auftrag FROM wartepunkte w JOIN laeufe l ON l.id = w.lauf_id
+      WHERE w.status = 'offen' AND l.status = 'offen' AND w.frist <= ? ORDER BY w.frist, l.nummer`),
+    bereichVonProzess: db.prepare("SELECT p.arbeitsbereich_id, a.name FROM prozesse p LEFT JOIN arbeitsbereiche a ON a.id = p.arbeitsbereich_id WHERE p.id = ?"),
+    auswertungProzesse: db.prepare(`
+      SELECT prozess_id, MAX(prozess_name) AS prozess_name, COUNT(*) AS laeufe,
+             SUM(status = 'offen') AS offen, SUM(status = 'abgeschlossen') AS abgeschlossen, SUM(status = 'abgebrochen') AS abgebrochen,
+             SUM(status = 'abgeschlossen' AND ohne_korrektur = 1) AS ohne_korrektur, SUM(status = 'abgeschlossen' AND ohne_korrektur = 0) AS mit_korrektur,
+             SUM(aufruf_lauf_id IS NOT NULL) AS als_aufruf
+      FROM laeufe WHERE begonnen >= ? GROUP BY prozess_id ORDER BY laeufe DESC, prozess_name COLLATE NOCASE`),
+    auswertungAufrufe: db.prepare(`
+      SELECT k.prozess_id, MAX(k.prozess_name) AS prozess_name, e.prozess_id AS von_prozess_id, MAX(e.prozess_name) AS von_prozess_name,
+             k.aufruf_element_id AS von_element_id, MAX(k.aufruf_element_name) AS von_element_name, COUNT(*) AS aufrufe,
+             SUM(k.status = 'abgebrochen') AS abgebrochen
+      FROM laeufe k JOIN laeufe e ON e.id = k.aufruf_lauf_id WHERE k.begonnen >= ?
+      GROUP BY k.prozess_id, e.prozess_id, k.aufruf_element_id ORDER BY aufrufe DESC`)
+  };
+
+  function inTransaktion(fn) {
+    db.exec("BEGIN");
+    try {
+      const ergebnis = fn();
+      db.exec("COMMIT");
+      return ergebnis;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  // Lauf über id (UUID), Nummer (12) oder "L-12"
+  function holeLaufRoh(wert) {
+    const t = String(wert ?? "").trim();
+    const nr = /^(?:L-?)?(\d+)$/i.exec(t);
+    const lauf = nr ? s.laufNummer.get(Number(nr[1])) : s.lauf.get(t);
+    if (!lauf) throw new LeitstandFehler(`Lauf "${t}" nicht gefunden. laeufe_suchen zeigt die Läufe.`);
+    return lauf;
+  }
+
+  function offenerLauf(wert) {
+    const lauf = holeLaufRoh(wert);
+    if (lauf.status !== "offen") throw new LeitstandFehler(`Lauf L-${lauf.nummer} ist schon ${lauf.status}. Ein beendeter Lauf nimmt keine Einträge mehr an.`);
+    return lauf;
+  }
+
+  function offenerWartepunkt(id) {
+    const w = s.wartepunkt.get(String(id ?? "").trim());
+    if (!w) throw new LeitstandFehler(`Wartepunkt "${String(id ?? "").trim()}" nicht gefunden. lauf_lesen oder wartepunkte_suchen zeigen die Wartepunkte.`);
+    if (w.status !== "offen") throw new LeitstandFehler("Der Wartepunkt ist schon geschlossen.");
+    const lauf = s.lauf.get(w.lauf_id);
+    if (lauf.status !== "offen") throw new LeitstandFehler(`Lauf L-${lauf.nummer} ist schon ${lauf.status}.`);
+    return { w, lauf };
+  }
+
+  // Neueste Version des Prozesses mit ihren Elementen; null, wenn der Prozess gelöscht ist
+  async function stand(prozessId, { pflicht = true } = {}) {
+    const prozess = holeProzess(prozessId);
+    if (!prozess || !prozess.aktuell) {
+      if (pflicht) throw new LeitstandFehler(`Den Prozess "${prozessId}" gibt es nicht (mehr). prozesse_auflisten zeigt alle Prozesse.`);
+      return null;
+    }
+    // Umbenennungen nachziehen, damit Listen den aktuellen Namen zeigen
+    s.prozessName.run(prozess.name, prozess.id, prozess.name);
+    return { prozess, version: prozess.aktuell.version, elemente: await elementeAusXml(prozess.aktuell.bpmn_xml) };
+  }
+
+  function element(st, id, feld) {
+    const eid = String(id ?? "").trim();
+    if (!eid) throw new LeitstandFehler(`Bitte ${feld} angeben (id eines Elements aus prozess_lesen).`);
+    const e = st.elemente.get(eid);
+    if (!e) throw new LeitstandFehler(`${feld}: Das Element "${eid}" gibt es in Version ${st.version} von „${st.prozess.name}“ nicht. prozess_lesen zeigt die ids.`);
+    return { id: eid, name: e.name, ende: e.ende };
+  }
+
+  function optionalesElement(st, id, feld) {
+    return id == null || String(id).trim() === "" ? null : element(st, id, feld);
+  }
+
+  function eintrag(laufId, { art, zeit = null, element: el = null, version = null, text: t = "", wartepunktId = null, aufgerufenerLaufId = null, erkanntVon = "", daten = null }) {
+    const erfasst = jetzt();
+    const wann = zeit || erfasst;
+    const id = crypto.randomUUID();
+    s.neuerEintrag.run(id, laufId, laufId, wann, erfasst, art, el?.id || null, el?.name || "", version, t, wartepunktId, aufgerufenerLaufId, erkanntVon, daten ? JSON.stringify(daten) : "");
+    s.laufBeruehrt.run(wann, laufId);
+    return id;
+  }
+
+  function standVon(lauf) {
+    if (lauf.status !== "offen") return lauf.status;
+    return s.offeneWartepunkteLauf.all(lauf.id).length ? "wartet" : "laeuft";
+  }
+
+  function bereich(lauf) {
+    const b = s.bereichVonProzess.get(lauf.prozess_id);
+    return b ? { arbeitsbereich_id: b.arbeitsbereich_id, arbeitsbereich: b.name || "" } : { arbeitsbereich_id: null, arbeitsbereich: "", prozess_geloescht: true };
+  }
+
+  function wartepunktAusgabe(w, { mitLauf = null } = {}) {
+    return {
+      wartepunkt_id: w.id,
+      ...(mitLauf ? { lauf_id: mitLauf.id, lauf: `L-${mitLauf.nummer}`, prozess_id: mitLauf.prozess_id, prozess: mitLauf.prozess_name, auftrag: mitLauf.auftrag } : {}),
+      status: w.status,
+      element_id: w.element_id,
+      element: w.element_name,
+      worauf: w.worauf,
+      merkmal: w.merkmal,
+      erkennung: w.erkennung,
+      frist: w.frist,
+      faellig: w.status === "offen" && w.frist <= berlinerTag(),
+      bei_fristablauf: w.bei_fristablauf,
+      weiter_bei_element_id: w.weiter_element_id,
+      weiter_bei: w.weiter_element_name,
+      seit: w.gesetzt,
+      version: w.version,
+      treffer: s.trefferZahl.get(w.id).n,
+      ...(w.status !== "offen" ? { ergebnis: w.ergebnis, geschlossen: w.geschlossen, notiz: w.schluss_notiz } : {})
+    };
+  }
+
+  // Kurzfassung für Listen
+  function laufKurz(lauf) {
+    const offen = s.offeneWartepunkteLauf.all(lauf.id);
+    const eltern = lauf.aufruf_lauf_id ? s.lauf.get(lauf.aufruf_lauf_id) : null;
+    return {
+      lauf_id: lauf.id,
+      lauf: `L-${lauf.nummer}`,
+      prozess_id: lauf.prozess_id,
+      prozess: lauf.prozess_name,
+      ...bereich(lauf),
+      auftrag: lauf.auftrag,
+      stand: standVon(lauf),
+      begonnen: lauf.begonnen,
+      letzter_eintrag: lauf.letzter_eintrag,
+      ...(lauf.beendet ? { beendet: lauf.beendet } : {}),
+      bezuege: s.bezuege.all(lauf.id).map(({ art, wert }) => ({ art, wert })),
+      wartet_auf: offen.map((w) => ({ wartepunkt_id: w.id, element: w.element_name, worauf: w.worauf, merkmal: w.merkmal, frist: w.frist, faellig: w.frist <= berlinerTag() })),
+      ...(eltern ? { aufgerufen_von: { lauf_id: eltern.id, lauf: `L-${eltern.nummer}`, prozess: eltern.prozess_name, schritt_id: lauf.aufruf_element_id, schritt: lauf.aufruf_element_name } } : {}),
+      aufrufe: s.kinder.all(lauf.id).map((k) => ({ lauf_id: k.id, lauf: `L-${k.nummer}`, prozess: k.prozess_name, stand: standVon(k) }))
+    };
+  }
+
+  function laufVoll(lauf) {
+    return {
+      ...laufKurz(lauf),
+      version_beginn: lauf.version_beginn,
+      ...(lauf.status === "abgeschlossen"
+        ? { abschluss: { endereignis_id: lauf.end_element_id, endereignis: lauf.end_element_name, ohne_korrektur: lauf.ohne_korrektur === 1, notiz: lauf.abschluss_notiz } }
+        : {}),
+      ...(lauf.status === "abgebrochen" ? { abbruch: { grund: lauf.abschluss_notiz } } : {}),
+      wartepunkte: s.wartepunkteLauf.all(lauf.id).map((w) => wartepunktAusgabe(w)),
+      verlauf: s.eintraege.all(lauf.id).map((e) => ({
+        nr: e.nr,
+        zeit: e.zeit,
+        ...(e.erfasst.slice(0, 16) !== e.zeit.slice(0, 16) ? { erfasst: e.erfasst } : {}),
+        art: e.art,
+        art_name: ARTEN[e.art]?.name || e.art,
+        ...(e.element_id ? { element_id: e.element_id, element: e.element_name } : {}),
+        version: e.version,
+        text: e.text,
+        ...(e.wartepunkt_id ? { wartepunkt_id: e.wartepunkt_id } : {}),
+        ...(e.aufgerufener_lauf_id ? { aufgerufener_lauf_id: e.aufgerufener_lauf_id } : {}),
+        ...(e.erkannt_von ? { erkannt_von: e.erkannt_von } : {}),
+        ...(e.daten ? { daten: JSON.parse(e.daten) } : {})
+      }))
+    };
+  }
+
+  // Einen Lauf beenden (abgeschlossen oder abgebrochen): offene Wartepunkte entfallen mit, beim aufrufenden Lauf steht "Aufruf beendet"
+  function beende(lauf, { status, endElement = null, ohneKorrektur = null, notiz, version }) {
+    const zeit = jetzt();
+    const entfallen = [];
+    for (const w of s.offeneWartepunkteLauf.all(lauf.id)) {
+      s.wartepunktSchliessen.run("entfallen", zeit, `Mit dem Lauf ${status}.`, w.id);
+      eintrag(lauf.id, { art: "warten_beendet", element: { id: w.element_id, name: w.element_name }, version, text: `Wartepunkt entfällt, Lauf ${status}.`, wartepunktId: w.id, daten: { ergebnis: "entfallen" } });
+      entfallen.push(w.id);
+    }
+    s.laufEnde.run(status, zeit, endElement?.id || null, endElement?.name || "", ohneKorrektur == null ? null : ohneKorrektur ? 1 : 0, notiz, lauf.id);
+    eintrag(lauf.id, { art: status, element: endElement, version, text: notiz, daten: status === "abgeschlossen" ? { ohne_korrektur: ohneKorrektur } : null });
+    if (lauf.aufruf_lauf_id) {
+      const eltern = s.lauf.get(lauf.aufruf_lauf_id);
+      if (eltern && eltern.status === "offen") {
+        eintrag(eltern.id, {
+          art: "aufruf_beendet",
+          element: lauf.aufruf_element_id ? { id: lauf.aufruf_element_id, name: lauf.aufruf_element_name } : null,
+          text: `L-${lauf.nummer} „${lauf.prozess_name}“ ${status}${endElement ? `: ${endElement.name || endElement.id}` : ""}.`,
+          aufgerufenerLaufId: lauf.id
+        });
+      }
+    }
+    const offeneAufrufe = s.kinder.all(lauf.id).filter((k) => k.status === "offen").map((k) => `L-${k.nummer}`);
+    return { entfallen, offeneAufrufe };
+  }
+
+  function neuerLauf({ st, auftrag, bezuege, beginn, textStart, aufruf = null }) {
+    const id = crypto.randomUUID();
+    const erfasst = jetzt();
+    const begonnen = beginn || erfasst;
+    s.neuerLauf.run(id, st.prozess.id, st.prozess.name, auftrag, begonnen, st.version, aufruf?.laufId || null, aufruf?.element.id || null, aufruf?.element.name || "", begonnen, erfasst);
+    for (const b of bezuege) s.bezugNeu.run(id, b.art, b.wert);
+    eintrag(id, { art: "begonnen", zeit: begonnen, version: st.version, text: textStart || auftrag });
+    return s.lauf.get(id);
+  }
+
+  return {
+    // ---------- Schreiben ----------
+
+    async laufAnlegen({ prozessId, auftrag, bezuege, beginn, text: t }) {
+      const st = await stand(prozessId);
+      const werte = {
+        auftrag: text(auftrag, { feld: "auftrag", max: MAX_AUFTRAG, pflicht: true, mehrzeilig: false }),
+        bezuege: bezuegeAus(bezuege),
+        beginn: zeitpunktAus(beginn, "beginn"),
+        textStart: text(t, { feld: "text" })
+      };
+      const lauf = inTransaktion(() => neuerLauf({ st, ...werte }));
+      return laufVoll(lauf);
+    },
+
+    async aufrufStarten({ laufId, elementId, prozessId, auftrag, bezuege, text: t }) {
+      const eltern = offenerLauf(laufId);
+      const stEltern = await stand(eltern.prozess_id);
+      const schritt = element(stEltern, elementId, "element_id (aufrufender Schritt)");
+      const st = await stand(prozessId);
+      const werte = {
+        auftrag: text(auftrag, { feld: "auftrag", max: MAX_AUFTRAG, pflicht: true, mehrzeilig: false }),
+        bezuege: bezuegeAus(bezuege),
+        textStart: text(t, { feld: "text" })
+      };
+      const kind = inTransaktion(() => {
+        const k = neuerLauf({ st, ...werte, beginn: null, aufruf: { laufId: eltern.id, element: schritt } });
+        eintrag(eltern.id, { art: "aufruf_gestartet", element: schritt, version: stEltern.version, text: `L-${k.nummer} „${st.prozess.name}“: ${werte.auftrag}`, aufgerufenerLaufId: k.id });
+        return k;
+      });
+      return { aufgerufener_lauf: laufVoll(kind), aufrufender_lauf: laufKurz(s.lauf.get(eltern.id)) };
+    },
+
+    async eintragen({ laufId, art, elementId, text: t, zeitpunkt }) {
+      const lauf = offenerLauf(laufId);
+      const a = String(art ?? "").trim();
+      if (!ARTEN[a]?.frei) {
+        throw new LeitstandFehler(`art "${a}" geht hier nicht. Erlaubt: ${FREIE_ARTEN.join(", ")}. Warten, Treffer, Fortsetzen, Aufrufe und das Ende haben eigene Werkzeuge.`);
+      }
+      const st = await stand(lauf.prozess_id, { pflicht: false });
+      if (!st && elementId) throw new LeitstandFehler("Der Prozess ist gelöscht; Einträge gehen nur noch ohne element_id.");
+      const el = st ? (ARTEN[a].element ? element(st, elementId, "element_id") : optionalesElement(st, elementId, "element_id")) : null;
+      const werte = { text: text(t, { feld: "text", pflicht: !el }), zeit: zeitpunktAus(zeitpunkt, "zeitpunkt") };
+      inTransaktion(() => eintrag(lauf.id, { art: a, element: el, version: st?.version ?? null, text: werte.text, zeit: werte.zeit }));
+      return laufKurz(s.lauf.get(lauf.id));
+    },
+
+    setzeBezug({ laufId, art, wert, entfernen = false }) {
+      const lauf = offenerLauf(laufId);
+      const [b] = bezuegeAus([{ art, wert }]);
+      inTransaktion(() => {
+        if (entfernen) {
+          if (s.bezugWeg.run(lauf.id, b.art, b.wert).changes === 0) throw new LeitstandFehler(`Den Bezug ${b.art} ${b.wert} hat der Lauf nicht.`);
+          eintrag(lauf.id, { art: "bezug", text: `Bezug entfernt: ${b.art} ${b.wert}` });
+        } else if (s.bezugNeu.run(lauf.id, b.art, b.wert).changes > 0) {
+          eintrag(lauf.id, { art: "bezug", text: `Bezug ergänzt: ${b.art} ${b.wert}` });
+        }
+      });
+      return laufKurz(s.lauf.get(lauf.id));
+    },
+
+    // Weiter mit der neuesten Version; meldet, wenn sich die Version geändert hat oder eine Wartestelle dort fehlt
+    async fortsetzen({ laufId, elementId, text: t }) {
+      const lauf = offenerLauf(laufId);
+      const st = await stand(lauf.prozess_id);
+      const el = optionalesElement(st, elementId, "element_id");
+      const notiz = text(t, { feld: "text" });
+      const vorher = s.letzteVersionImLauf.get(lauf.id)?.version ?? lauf.version_beginn;
+      const hinweise = [];
+      if (vorher != null && vorher !== st.version) hinweise.push(`Der Prozess hat inzwischen Version ${st.version} (zuletzt im Lauf: Version ${vorher}). Weiter gilt Version ${st.version}; vorher prozess_lesen.`);
+      for (const w of s.offeneWartepunkteLauf.all(lauf.id)) {
+        if (!st.elemente.has(w.element_id)) hinweise.push(`Wartepunkt ${w.id}: Die Wartestelle „${w.element_name || w.element_id}“ gibt es in Version ${st.version} nicht mehr.`);
+        if (w.weiter_element_id && !st.elemente.has(w.weiter_element_id)) hinweise.push(`Wartepunkt ${w.id}: Die Stelle zum Weitermachen „${w.weiter_element_name || w.weiter_element_id}“ gibt es in Version ${st.version} nicht mehr.`);
+      }
+      inTransaktion(() => eintrag(lauf.id, { art: "fortgesetzt", element: el, version: st.version, text: notiz, daten: vorher != null && vorher !== st.version ? { version_vorher: vorher } : null }));
+      return { ...laufVoll(s.lauf.get(lauf.id)), hinweise };
+    },
+
+    async abschliessen({ laufId, endereignisId, ohneKorrektur, notiz }) {
+      const lauf = offenerLauf(laufId);
+      if (typeof ohneKorrektur !== "boolean") throw new LeitstandFehler("Bitte ohne_korrektur angeben: true, wenn der Lauf ohne Korrektur durch Patrick durchlief, sonst false.");
+      const st = await stand(lauf.prozess_id, { pflicht: false });
+      if (!st) throw new LeitstandFehler("Der Prozess ist gelöscht; ein Abschluss mit Endereignis geht nicht mehr. lauf_abbrechen beendet den Lauf.");
+      const ende = element(st, endereignisId, "endereignis_id");
+      if (!ende.ende) throw new LeitstandFehler(`„${ende.name || ende.id}“ ist kein Endereignis. prozess_lesen zeigt die Endereignisse (typ "ende").`);
+      const n = text(notiz, { feld: "notiz", max: MAX_KURZ * 2, pflicht: true });
+      const folgen = inTransaktion(() => beende(lauf, { status: "abgeschlossen", endElement: ende, ohneKorrektur, notiz: n, version: st.version }));
+      return { ...laufVoll(s.lauf.get(lauf.id)), ...hinweiseBeimEnde(folgen) };
+    },
+
+    async abbrechen({ laufId, grund }) {
+      const lauf = offenerLauf(laufId);
+      const g = text(grund, { feld: "grund", max: MAX_KURZ * 2, pflicht: true });
+      const st = await stand(lauf.prozess_id, { pflicht: false });
+      const folgen = inTransaktion(() => beende(lauf, { status: "abgebrochen", notiz: g, version: st?.version ?? null }));
+      return { ...laufVoll(s.lauf.get(lauf.id)), ...hinweiseBeimEnde(folgen) };
+    },
+
+    async wartepunktSetzen({ laufId, elementId, worauf, merkmal, erkennung, frist, beiFristablauf, weiterBeiElementId, seit }) {
+      const lauf = offenerLauf(laufId);
+      const st = await stand(lauf.prozess_id);
+      const el = element(st, elementId, "element_id");
+      const weiter = optionalesElement(st, weiterBeiElementId, "weiter_bei_element_id");
+      if (frist == null || String(frist).trim() === "") throw new LeitstandFehler("Kein Warten ohne Frist: Bitte frist als Tag angeben (JJJJ-MM-TT).");
+      const w = {
+        worauf: text(worauf, { feld: "worauf", max: MAX_KURZ, pflicht: true }),
+        merkmal: text(merkmal, { feld: "merkmal", max: 200, mehrzeilig: false }),
+        erkennung: text(erkennung, { feld: "erkennung", max: MAX_KURZ * 2 }),
+        frist: tagAus(frist),
+        beiFristablauf: text(beiFristablauf, { feld: "bei_fristablauf", max: MAX_KURZ * 2 }),
+        seit: zeitpunktAus(seit, "seit")
+      };
+      const id = crypto.randomUUID();
+      inTransaktion(() => {
+        const erfasst = jetzt();
+        s.neuerWartepunkt.run(id, lauf.id, el.id, el.name, st.version, w.worauf, w.merkmal, w.erkennung, w.frist, w.beiFristablauf, weiter?.id || null, weiter?.name || "", w.seit || erfasst, erfasst);
+        eintrag(lauf.id, { art: "wartet", zeit: w.seit, element: el, version: st.version, text: `Wartet auf ${w.worauf}, Frist ${w.frist}.`, wartepunktId: id });
+      });
+      const hinweise = w.frist < berlinerTag() ? [`Die Frist ${w.frist} ist schon abgelaufen; der Wartepunkt ist sofort fällig.`] : [];
+      return { wartepunkt: wartepunktAusgabe(s.wartepunkt.get(id)), lauf: laufKurz(s.lauf.get(lauf.id)), hinweise };
+    },
+
+    async wartepunktAendern({ wartepunktId, frist, worauf, merkmal, erkennung, beiFristablauf, weiterBeiElementId, grund }) {
+      const { w, lauf } = offenerWartepunkt(wartepunktId);
+      const neu = { worauf: w.worauf, merkmal: w.merkmal, erkennung: w.erkennung, frist: w.frist, bei_fristablauf: w.bei_fristablauf, weiter_element_id: w.weiter_element_id, weiter_element_name: w.weiter_element_name };
+      if (worauf !== undefined) neu.worauf = text(worauf, { feld: "worauf", max: MAX_KURZ, pflicht: true });
+      if (merkmal !== undefined) neu.merkmal = text(merkmal, { feld: "merkmal", max: 200, mehrzeilig: false });
+      if (erkennung !== undefined) neu.erkennung = text(erkennung, { feld: "erkennung", max: MAX_KURZ * 2 });
+      if (frist !== undefined) neu.frist = tagAus(frist);
+      if (beiFristablauf !== undefined) neu.bei_fristablauf = text(beiFristablauf, { feld: "bei_fristablauf", max: MAX_KURZ * 2 });
+      const st = await stand(lauf.prozess_id, { pflicht: weiterBeiElementId !== undefined && weiterBeiElementId !== "" });
+      if (weiterBeiElementId !== undefined) {
+        const weiter = st ? optionalesElement(st, weiterBeiElementId, "weiter_bei_element_id") : null;
+        neu.weiter_element_id = weiter?.id || null;
+        neu.weiter_element_name = weiter?.name || "";
+      }
+      const g = text(grund, { feld: "grund", max: MAX_KURZ * 2 });
+      const geaendert = Object.keys(neu).filter((k) => k !== "weiter_element_name" && neu[k] !== w[k]);
+      if (!geaendert.length) throw new LeitstandFehler("Es gibt nichts zu ändern: alle Angaben sind schon so.");
+      const version = st?.version ?? null;
+      const wp = { id: w.element_id, name: w.element_name };
+      inTransaktion(() => {
+        s.wartepunktAendern.run(neu.worauf, neu.merkmal, neu.erkennung, neu.frist, neu.bei_fristablauf, neu.weiter_element_id, neu.weiter_element_name, w.id);
+        if (neu.frist !== w.frist) {
+          eintrag(lauf.id, { art: "frist_geaendert", element: wp, version, text: `Frist von ${w.frist} auf ${neu.frist} geändert.${g ? ` ${g}` : ""}`, wartepunktId: w.id, daten: { frist_alt: w.frist, frist_neu: neu.frist } });
+        }
+        const sonst = geaendert.filter((k) => k !== "frist");
+        if (sonst.length) {
+          const daten = Object.fromEntries(sonst.map((k) => [k, { alt: w[k], neu: neu[k] }]));
+          eintrag(lauf.id, { art: "wartepunkt_geaendert", element: wp, version, text: `Geändert: ${sonst.join(", ")}.${g ? ` ${g}` : ""}`, wartepunktId: w.id, daten });
+        }
+      });
+      return { wartepunkt: wartepunktAusgabe(s.wartepunkt.get(w.id)), lauf: laufKurz(s.lauf.get(lauf.id)) };
+    },
+
+    async wartepunktSchliessen({ wartepunktId, ergebnis, text: t }) {
+      const { w, lauf } = offenerWartepunkt(wartepunktId);
+      const e = String(ergebnis ?? "").trim();
+      if (!WARTE_ERGEBNISSE.includes(e)) throw new LeitstandFehler(`ergebnis muss eines davon sein: ${WARTE_ERGEBNISSE.join(", ")}.`);
+      const notiz = text(t, { feld: "text", pflicht: true });
+      const st = await stand(lauf.prozess_id, { pflicht: false });
+      inTransaktion(() => {
+        s.wartepunktSchliessen.run(e, jetzt(), notiz, w.id);
+        eintrag(lauf.id, { art: "warten_beendet", element: { id: w.element_id, name: w.element_name }, version: st?.version ?? null, text: notiz, wartepunktId: w.id, daten: { ergebnis: e } });
+      });
+      return { wartepunkt: wartepunktAusgabe(s.wartepunkt.get(w.id)), lauf: laufKurz(s.lauf.get(lauf.id)) };
+    },
+
+    // Ein Treffer ist ein Hinweis; der Wartepunkt bleibt offen, bis Claude ihn prüft und schließt
+    async trefferVermerken({ wartepunktId, erkanntVon, text: t }) {
+      const { w, lauf } = offenerWartepunkt(wartepunktId);
+      const von = text(erkanntVon, { feld: "erkannt_von", max: 60, pflicht: true, mehrzeilig: false });
+      const notiz = text(t, { feld: "text", pflicht: true });
+      const st = await stand(lauf.prozess_id, { pflicht: false });
+      inTransaktion(() => eintrag(lauf.id, { art: "treffer", element: { id: w.element_id, name: w.element_name }, version: st?.version ?? null, text: notiz, wartepunktId: w.id, erkanntVon: von }));
+      return { wartepunkt: wartepunktAusgabe(s.wartepunkt.get(w.id)), lauf: laufKurz(s.lauf.get(lauf.id)), hinweis: "Der Wartepunkt bleibt offen. Nach der Prüfung mit wartepunkt_schliessen schließen." };
+    },
+
+    // ---------- Lesen ----------
+
+    lauf(laufId) {
+      return laufVoll(holeLaufRoh(laufId));
+    },
+
+    // stand: offen (läuft und wartet), laeuft, wartet, abgeschlossen, abgebrochen, alle
+    suchen({ stand: st = "offen", prozessId, bezug, merkmal, text: t, max = 50 } = {}) {
+      const erlaubt = ["offen", "alle", ...STAENDE];
+      const gesucht = String(st || "offen").trim();
+      if (!erlaubt.includes(gesucht)) throw new LeitstandFehler(`stand muss eines davon sein: ${erlaubt.join(", ")}.`);
+      const bedingungen = [];
+      const werte = [];
+      if (gesucht === "offen" || gesucht === "laeuft" || gesucht === "wartet") bedingungen.push("l.status = 'offen'");
+      else if (gesucht !== "alle") { bedingungen.push("l.status = ?"); werte.push(gesucht); }
+      if (gesucht === "wartet") bedingungen.push("EXISTS (SELECT 1 FROM wartepunkte w WHERE w.lauf_id = l.id AND w.status = 'offen')");
+      if (gesucht === "laeuft") bedingungen.push("NOT EXISTS (SELECT 1 FROM wartepunkte w WHERE w.lauf_id = l.id AND w.status = 'offen')");
+      if (prozessId) { bedingungen.push("l.prozess_id = ?"); werte.push(String(prozessId).trim()); }
+      if (bezug) {
+        bedingungen.push("EXISTS (SELECT 1 FROM lauf_bezuege b WHERE b.lauf_id = l.id AND (b.wert LIKE ? ESCAPE '\\' OR (b.art || ' ' || b.wert) LIKE ? ESCAPE '\\'))");
+        werte.push(likeMuster(bezug), likeMuster(bezug));
+      }
+      if (merkmal) {
+        bedingungen.push("EXISTS (SELECT 1 FROM wartepunkte w WHERE w.lauf_id = l.id AND w.merkmal LIKE ? ESCAPE '\\')");
+        werte.push(likeMuster(merkmal));
+      }
+      if (t) {
+        const m = likeMuster(t);
+        bedingungen.push(`(l.auftrag LIKE ? ESCAPE '\\' OR l.prozess_name LIKE ? ESCAPE '\\'
+          OR EXISTS (SELECT 1 FROM lauf_bezuege b WHERE b.lauf_id = l.id AND (b.art LIKE ? ESCAPE '\\' OR b.wert LIKE ? ESCAPE '\\'))
+          OR EXISTS (SELECT 1 FROM wartepunkte w WHERE w.lauf_id = l.id AND (w.worauf LIKE ? ESCAPE '\\' OR w.merkmal LIKE ? ESCAPE '\\' OR w.erkennung LIKE ? ESCAPE '\\'))
+          OR EXISTS (SELECT 1 FROM lauf_eintraege e WHERE e.lauf_id = l.id AND e.text LIKE ? ESCAPE '\\'))`);
+        werte.push(m, m, m, m, m, m, m, m);
+      }
+      const grenze = Math.min(Math.max(Number(max) || 50, 1), MAX_TREFFER_LISTE);
+      const sql = `SELECT l.* FROM laeufe l ${bedingungen.length ? `WHERE ${bedingungen.join(" AND ")}` : ""} ORDER BY l.letzter_eintrag DESC, l.nummer DESC LIMIT ${grenze}`;
+      return db.prepare(sql).all(...werte).map(laufKurz);
+    },
+
+    laeufeDesProzesses(prozessId, { max = 50 } = {}) {
+      const id = String(prozessId ?? "").trim();
+      const grenze = Math.min(Math.max(Number(max) || 50, 1), MAX_TREFFER_LISTE);
+      return { gesamt: s.anzahlLaeufeProzess.get(id).n, laeufe: s.laeufeProzess.all(id, grenze).map(laufKurz) };
+    },
+
+    anzahlLaeufe(prozessId) {
+      return s.anzahlLaeufeProzess.get(String(prozessId ?? "")).n;
+    },
+
+    // Wartepunkte (Standard: nur offene) nach Merkmal, Bezug oder Text
+    wartepunkteSuchen({ merkmal, bezug, text: t, nurOffen = true, max = 100 } = {}) {
+      const bedingungen = [];
+      const werte = [];
+      if (nurOffen) bedingungen.push("w.status = 'offen' AND l.status = 'offen'");
+      if (merkmal) { bedingungen.push("w.merkmal LIKE ? ESCAPE '\\'"); werte.push(likeMuster(merkmal)); }
+      if (bezug) {
+        bedingungen.push("EXISTS (SELECT 1 FROM lauf_bezuege b WHERE b.lauf_id = l.id AND (b.wert LIKE ? ESCAPE '\\' OR (b.art || ' ' || b.wert) LIKE ? ESCAPE '\\'))");
+        werte.push(likeMuster(bezug), likeMuster(bezug));
+      }
+      if (t) {
+        const m = likeMuster(t);
+        bedingungen.push("(w.worauf LIKE ? ESCAPE '\\' OR w.merkmal LIKE ? ESCAPE '\\' OR w.erkennung LIKE ? ESCAPE '\\' OR w.element_name LIKE ? ESCAPE '\\' OR l.auftrag LIKE ? ESCAPE '\\')");
+        werte.push(m, m, m, m, m);
+      }
+      const grenze = Math.min(Math.max(Number(max) || 100, 1), MAX_TREFFER_LISTE);
+      const sql = `SELECT w.* FROM wartepunkte w JOIN laeufe l ON l.id = w.lauf_id ${bedingungen.length ? `WHERE ${bedingungen.join(" AND ")}` : ""} ORDER BY w.frist, l.nummer LIMIT ${grenze}`;
+      return db.prepare(sql).all(...werte).map((w) => {
+        const lauf = s.lauf.get(w.lauf_id);
+        return { ...wartepunktAusgabe(w, { mitLauf: lauf }), bezuege: s.bezuege.all(lauf.id).map(({ art, wert }) => ({ art, wert })) };
+      });
+    },
+
+    // Offene Wartepunkte offener Läufe mit Frist bis einschließlich bis (Standard: heute, Berliner Zeit).
+    // Wartepunkt-ID und Frist zusammen erkennen ein To-do wieder; nach verlängerter Frist ist es ein neues.
+    faelligeFristen({ bis } = {}) {
+      const tag = bis == null || bis === "" ? berlinerTag() : tagAus(bis, "bis");
+      return {
+        bis: tag,
+        heute: berlinerTag(),
+        fristen: s.faellig.all(tag).map((w) => ({
+          wartepunkt_id: w.id,
+          frist: w.frist,
+          lauf_id: w.lauf_id,
+          lauf: `L-${w.nummer}`,
+          prozess_id: w.prozess_id,
+          prozess: w.prozess_name,
+          auftrag: w.auftrag,
+          bezuege: s.bezuege.all(w.lauf_id).map(({ art, wert }) => ({ art, wert })),
+          element: w.element_name,
+          worauf: w.worauf,
+          merkmal: w.merkmal,
+          erkennung: w.erkennung,
+          bei_fristablauf: w.bei_fristablauf,
+          weiter_bei: w.weiter_element_name,
+          seit: w.gesetzt
+        }))
+      };
+    },
+
+    // Wie oft lief welcher Prozess, abgebrochene getrennt; wie oft rief welcher Prozess an welchem Schritt einen anderen auf
+    auswertung({ seit } = {}) {
+      const ab = seit == null || seit === "" ? "" : tagAus(seit, "seit");
+      const zahl = (n) => Number(n || 0);
+      return {
+        ...(ab ? { seit: ab } : {}),
+        prozesse: s.auswertungProzesse.all(ab).map((r) => ({
+          prozess_id: r.prozess_id,
+          prozess: r.prozess_name,
+          laeufe: zahl(r.laeufe),
+          offen: zahl(r.offen),
+          abgeschlossen: zahl(r.abgeschlossen),
+          abgebrochen: zahl(r.abgebrochen),
+          ohne_korrektur: zahl(r.ohne_korrektur),
+          mit_korrektur: zahl(r.mit_korrektur),
+          davon_als_aufruf: zahl(r.als_aufruf)
+        })),
+        aufrufe: s.auswertungAufrufe.all(ab).map((r) => ({
+          prozess_id: r.prozess_id,
+          prozess: r.prozess_name,
+          von_prozess_id: r.von_prozess_id,
+          von_prozess: r.von_prozess_name,
+          von_schritt_id: r.von_element_id,
+          von_schritt: r.von_element_name,
+          aufrufe: zahl(r.aufrufe),
+          abgebrochen: zahl(r.abgebrochen)
+        }))
+      };
+    }
+  };
+
+  function hinweiseBeimEnde({ entfallen, offeneAufrufe }) {
+    const hinweise = [];
+    if (entfallen.length) hinweise.push(`${entfallen.length} offene(r) Wartepunkt(e) sind mit dem Lauf entfallen.`);
+    if (offeneAufrufe.length) hinweise.push(`Aufgerufene Läufe sind noch offen: ${offeneAufrufe.join(", ")}. Der Leitstand beendet sie nicht selbst.`);
+    return hinweise.length ? { hinweise } : {};
+  }
+}

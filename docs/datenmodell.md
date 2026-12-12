@@ -101,6 +101,19 @@ Kommentare und Ergänzungsvorschläge am Schritt (Schritte, Ereignisse, Gateways
 
 Ein übernommener Vorschlag wird an die Arbeitshilfe (`documentation`) des Elements angehängt; daraus entsteht eine neue Version. Eine Zuständigkeit je Rolle kommt mit dem Rollenkonzept.
 
+### Leitstand (gebaut 12.12.2026, Migration 5)
+
+Laufbuch für Prozesse, die Claude abarbeitet (Phase 13, `server/leitstand.js`). Führt Buch, steuert nicht. Geschrieben wird nur über MCP; es gibt kein Löschen, nur Abbrechen. Alle Zeiten ISO, Fristen als Tag `JJJJ-MM-TT` in Berliner Zeit.
+
+| Tabelle | Inhalt |
+|---|---|
+| laeufe | Lauf mit `nummer` (L-12), `prozess_id` **ohne Fremdschlüssel** und festgehaltenem `prozess_name` (Läufe überleben das Löschen des Prozesses), `auftrag`, `status` (`offen`, `abgeschlossen`, `abgebrochen`), `begonnen`, `beendet`, `version_beginn`; Herkunft bei Aufrufen `aufruf_lauf_id` und `aufruf_element_id`/`_name`; Abschluss mit `end_element_id`/`_name`, `ohne_korrektur` (1/0) und `abschluss_notiz` (beim Abbruch der Grund); `letzter_eintrag` für die Ansicht; `erfasst` = Schreibzeit |
+| lauf_bezuege | freie Kennungen je Lauf: `art`, `wert` (eindeutig ohne Rücksicht auf Groß- und Kleinschreibung), ungeprüft |
+| lauf_eintraege | Verlauf: `nr` fortlaufend je Lauf, `zeit` (beim Nachtragen in der Vergangenheit) und `erfasst`, `art` (Liste `ARTEN` im Code, erweiterbar ohne Migration), `element_id`/`_name`, `version` (setzt der Leitstand: neueste Version beim Schreiben), `text`, optional `wartepunkt_id`, `aufgerufener_lauf_id`, `erkannt_von` (Treffer), `daten` (JSON, z. B. alte und neue Frist) |
+| wartepunkte | `element_id`/`_name`, `worauf`, `merkmal`, `erkennung`, `frist` (Pflicht), `bei_fristablauf`, `weiter_element_id`/`_name`, `status` (`offen`, `geschlossen`), `ergebnis` (`eingetroffen`, `fristablauf`, `entfallen`), `gesetzt` (seit wann gewartet wird), `geschlossen`, `schluss_notiz` |
+
+Der Stand eines offenen Laufs wird nicht gespeichert: `wartet`, solange ein Wartepunkt offen ist, sonst `laeuft`. Endet ein Lauf, entfallen seine offenen Wartepunkte; endet ein aufgerufener Lauf, steht `aufruf_beendet` im aufrufenden. Elemente werden gegen die neueste Version geprüft. Die für Version 2 vorgesehenen `vorgaenge` (Menschen mit Checkliste) sind davon getrennt.
+
 ## Vorgesehen für Version 2 und 3 (noch nicht angelegt)
 
 Alle hängen über `prozess_id` und, wo sinnvoll, `element_id` am Prozess.
