@@ -124,6 +124,10 @@ test("Ganzer Ablauf: Lauf, Verlauf, Aufruf, Wartepunkte, Treffer, Fortsetzen, Ab
   assert.equal(l1.bezuege.length, 2, "doppelter Bezug ohne Rücksicht auf Groß- und Kleinschreibung nur einmal");
   assert.equal(l1.verlauf.length, 1);
   assert.equal(l1.verlauf[0].art, "begonnen");
+  assert.equal(l1.nachgetragen, true);
+  assert.equal(l1.verlauf[0].nachgetragen, true);
+  assert.equal(l1.verlauf[0].zeit, "2026-11-20T12:00:00.000Z");
+  assert.ok(l1.verlauf[0].erfasst > l1.verlauf[0].zeit, "erfasst = wann eingetragen");
   assert.equal(l1.verlauf[0].version, 1);
   assert.equal(l1.arbeitsbereich_id, "allgemein");
 
@@ -164,9 +168,12 @@ test("Ganzer Ablauf: Lauf, Verlauf, Aufruf, Wartepunkte, Treffer, Fortsetzen, Ab
   assert.equal(w1.lauf.stand, "wartet");
   assert.equal(w1.wartepunkt.weiter_bei, beispiel.elemente.find((e) => e.id === "Event_UnterlagenEingegangen").name);
   assert.equal(w1.wartepunkt.seit, "2026-12-01T12:00:00.000Z");
+  assert.equal(w1.wartepunkt.nachgetragen, true);
   assert.deepEqual(w1.hinweise, []);
   const w2 = await ok("wartepunkt_setzen", { lauf_id: "L-1", element_id: "Task_UnterlagenNachfordern", worauf: "Unterschrift", frist: FRUEH });
   assert.match(w2.hinweise[0], /abgelaufen/);
+  assert.equal(w2.wartepunkt.nachgetragen, false);
+  assert.equal(w2.wartepunkt.seit, w2.wartepunkt.erfasst);
   assert.equal(w2.lauf.wartet_auf.length, 2, "mehrere offene Wartepunkte zugleich");
 
   // ---------- Fristen ----------
@@ -240,9 +247,19 @@ test("Ganzer Ablauf: Lauf, Verlauf, Aufruf, Wartepunkte, Treffer, Fortsetzen, Ab
   assert.equal(beendet.element_id, "Task_UnterlagenNachfordern");
   assert.deepEqual(lesen.verlauf.map((e) => e.zeit), [...lesen.verlauf.map((e) => e.zeit)].sort(), "Verlauf in zeitlicher Folge");
   assert.equal(lesen.verlauf[1].art, "schritt_erledigt", "nachgetragener Eintrag steht an seiner Zeit");
+  assert.equal(lesen.verlauf[1].nachgetragen, true);
+  const live = lesen.verlauf.filter((e) => !e.nachgetragen);
+  assert.ok(live.length > 5 && live.every((e) => e.zeit === e.erfasst), "nicht nachgetragene Einträge: beide Zeiten gleich");
+  assert.equal(l2fertig.nachgetragen, false);
+  assert.equal(l2fertig.verlauf[0].nachgetragen, false);
+  assert.deepEqual(l2fertig.geschlossene_wartepunkte, []);
 
   const l1fertig = await ok("lauf_abschliessen", { lauf_id: "L-1", endereignis_id: "End_BescheidVersendet", ohne_korrektur: false, notiz: "Patrick hat den Preis korrigiert" });
   assert.match(l1fertig.hinweise[0], /entfallen/);
+  assert.deepEqual(l1fertig.geschlossene_wartepunkte.map((w) => [w.wartepunkt_id, w.element_id, w.frist, w.ergebnis]),
+    [[w2.wartepunkt.wartepunkt_id, "Task_UnterlagenNachfordern", SPAET, "entfallen"]]);
+  assert.ok(l1fertig.hinweise[0].includes(w2.wartepunkt.wartepunkt_id));
+  assert.deepEqual([l1fertig.abschluss.endereignis_id, l1fertig.abschluss.ohne_korrektur], ["End_BescheidVersendet", false]);
   assert.equal(l1fertig.wartepunkte.every((w) => w.status === "geschlossen"), true);
   assert.equal((await ok("fristen_faellig", { bis: SPAET })).fristen.length, 0, "Wartepunkte beendeter Läufe sind nie fällig");
   await abgelehnt("lauf_eintragen", { lauf_id: "L-1", art: "notiz", text: "zu spät" }, /schon abgeschlossen/);
@@ -258,7 +275,9 @@ test("Ganzer Ablauf: Lauf, Verlauf, Aufruf, Wartepunkte, Treffer, Fortsetzen, Ab
   const auswertung = await ok("leitstand_auswertung", {});
   const a = auswertung.prozesse.find((p) => p.prozess_id === angebot);
   assert.deepEqual([a.laeufe, a.abgeschlossen, a.abgebrochen, a.offen, a.ohne_korrektur, a.mit_korrektur], [2, 1, 1, 0, 0, 1]);
+  assert.deepEqual(a.endereignisse.map((e) => [e.endereignis_id, e.anzahl, e.ohne_korrektur, e.mit_korrektur]), [["End_BescheidVersendet", 1, 0, 1]]);
   const m = auswertung.prozesse.find((p) => p.prozess_id === mail);
+  assert.deepEqual(m.endereignisse.map((e) => [e.endereignis_id, e.ohne_korrektur]), [["End_BescheidVersendet", 1]]);
   assert.deepEqual([m.laeufe, m.davon_als_aufruf, m.ohne_korrektur], [1, 1, 1]);
   assert.deepEqual(auswertung.aufrufe.map((r) => [r.prozess, r.von_prozess, r.von_schritt_id, r.aufrufe]), [["Mail beantworten", "Angebot erstellen", "Task_UnterlagenNachfordern", 1]]);
   assert.equal((await ok("leitstand_auswertung", { seit: SPAET })).prozesse.length, 0);

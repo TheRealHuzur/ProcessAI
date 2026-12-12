@@ -112,7 +112,7 @@ Laufbuch für Prozesse, die Claude abarbeitet (Phase 13, `server/leitstand.js`).
 | lauf_eintraege | Verlauf: `nr` fortlaufend je Lauf, `zeit` (beim Nachtragen in der Vergangenheit) und `erfasst`, `art` (Liste `ARTEN` im Code, erweiterbar ohne Migration), `element_id`/`_name`, `version` (setzt der Leitstand: neueste Version beim Schreiben), `text`, optional `wartepunkt_id`, `aufgerufener_lauf_id`, `erkannt_von` (Treffer), `daten` (JSON, z. B. alte und neue Frist) |
 | wartepunkte | `element_id`/`_name`, `worauf`, `merkmal`, `erkennung`, `frist` (Pflicht), `bei_fristablauf`, `weiter_element_id`/`_name`, `status` (`offen`, `geschlossen`), `ergebnis` (`eingetroffen`, `fristablauf`, `entfallen`), `gesetzt` (seit wann gewartet wird), `geschlossen`, `schluss_notiz` |
 
-Der Stand eines offenen Laufs wird nicht gespeichert: `wartet`, solange ein Wartepunkt offen ist, sonst `laeuft`. Endet ein Lauf, entfallen seine offenen Wartepunkte; endet ein aufgerufener Lauf, steht `aufruf_beendet` im aufrufenden. Elemente werden gegen die neueste Version geprüft. Die für Version 2 vorgesehenen `vorgaenge` (Menschen mit Checkliste) sind davon getrennt.
+Nachgetragen heißt: die Zeit des Geschehens (`zeit`, `begonnen`, `gesetzt`) weicht von `erfasst` ab; ohne Nachtrag sind beide gleich. Die Ausgaben tragen dafür `nachgetragen`. Der Stand eines offenen Laufs wird nicht gespeichert: `wartet`, solange ein Wartepunkt offen ist, sonst `laeuft`. Endet ein Lauf, entfallen seine offenen Wartepunkte; endet ein aufgerufener Lauf, steht `aufruf_beendet` im aufrufenden. Elemente werden gegen die neueste Version geprüft. Die für Version 2 vorgesehenen `vorgaenge` (Menschen mit Checkliste) sind davon getrennt.
 
 ## Vorgesehen für Version 2 und 3 (noch nicht angelegt)
 

@@ -873,7 +873,7 @@ function leitstandWerkzeuge(db) {
     {
       name: "lauf_abschliessen",
       title: "Leitstand: Lauf abschließen",
-      description: "Schließt einen Lauf mit dem erreichten Endereignis ab. ohne_korrektur: true, wenn der Lauf ohne Korrektur durch Patrick durchlief; notiz kurz dazu. Offene Wartepunkte entfallen mit; aufgerufene Läufe bleiben, wie sie sind (hinweise nennen offene).",
+      description: "Schließt einen Lauf mit dem erreichten Endereignis ab. ohne_korrektur: true, wenn der Lauf ohne Korrektur durch Patrick durchlief; notiz kurz dazu. Offene Wartepunkte entfallen mit, geschlossene_wartepunkte nennt sie; aufgerufene Läufe bleiben, wie sie sind (hinweise nennen offene).",
       inputSchema: {
         type: "object",
         properties: {
@@ -890,7 +890,7 @@ function leitstandWerkzeuge(db) {
     {
       name: "lauf_abbrechen",
       title: "Leitstand: Lauf abbrechen",
-      description: "Bricht einen Lauf ab (es gibt kein Löschen). Die Auswertung zählt abgebrochene Läufe getrennt. Offene Wartepunkte entfallen mit.",
+      description: "Bricht einen Lauf ab (es gibt kein Löschen). Die Auswertung zählt abgebrochene Läufe getrennt. Offene Wartepunkte entfallen mit, geschlossene_wartepunkte nennt sie.",
       inputSchema: { type: "object", properties: { lauf_id: LAUF_ID, grund: { type: "string", description: "Warum der Lauf abgebrochen wird" } }, required: ["lauf_id", "grund"] },
       annotations: SCHREIBEN,
       run: async (a) => ls.abbrechen({ laufId: a.lauf_id, grund: a.grund })
@@ -969,7 +969,7 @@ function leitstandWerkzeuge(db) {
     {
       name: "lauf_lesen",
       title: "Leitstand: Lauf mit Verlauf lesen",
-      description: "Ein Lauf mit Stand, Bezügen, Herkunft, aufgerufenen Läufen, allen Wartepunkten und dem Verlauf in zeitlicher Folge (je Eintrag Zeitpunkt, Art, Element, Prozessversion, Text).",
+      description: "Ein Lauf mit Stand, Bezügen, Herkunft, aufgerufenen Läufen, allen Wartepunkten und dem Verlauf in zeitlicher Folge (je Eintrag zeit = wann es geschah, erfasst = wann eingetragen, nachgetragen, Art, Element, Prozessversion, Text).",
       inputSchema: { type: "object", properties: { lauf_id: LAUF_ID }, required: ["lauf_id"] },
       annotations: NUR_LESEN,
       run: async (a) => ls.lauf(a.lauf_id)
@@ -1028,7 +1028,7 @@ function leitstandWerkzeuge(db) {
     {
       name: "leitstand_auswertung",
       title: "Leitstand: Auswertung",
-      description: "Wie oft welcher Prozess lief (offen, abgeschlossen, abgebrochen getrennt; abgeschlossene mit und ohne Korrektur) und wie oft er von welchem Prozess an welchem Schritt aufgerufen wurde.",
+      description: "Wie oft welcher Prozess lief (offen, abgeschlossen, abgebrochen getrennt; abgeschlossene mit und ohne Korrektur, je erreichtem Endereignis) und wie oft er von welchem Prozess an welchem Schritt aufgerufen wurde.",
       inputSchema: { type: "object", properties: { seit: TAG("Nur Läufe, die ab diesem Tag begannen") } },
       annotations: NUR_LESEN,
       run: async (a) => ls.auswertung({ seit: a.seit })

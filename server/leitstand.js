@@ -186,7 +186,11 @@ export function erstelleLeitstand(db, { holeProzess }) {
              k.aufruf_element_id AS von_element_id, MAX(k.aufruf_element_name) AS von_element_name, COUNT(*) AS aufrufe,
              SUM(k.status = 'abgebrochen') AS abgebrochen
       FROM laeufe k JOIN laeufe e ON e.id = k.aufruf_lauf_id WHERE k.begonnen >= ?
-      GROUP BY k.prozess_id, e.prozess_id, k.aufruf_element_id ORDER BY aufrufe DESC`)
+      GROUP BY k.prozess_id, e.prozess_id, k.aufruf_element_id ORDER BY aufrufe DESC`),
+    auswertungEnden: db.prepare(`
+      SELECT prozess_id, end_element_id, MAX(end_element_name) AS end_element_name, COUNT(*) AS anzahl,
+             SUM(ohne_korrektur = 1) AS ohne_korrektur, SUM(ohne_korrektur = 0) AS mit_korrektur
+      FROM laeufe WHERE status = 'abgeschlossen' AND begonnen >= ? GROUP BY prozess_id, end_element_id ORDER BY anzahl DESC`)
   };
 
   function inTransaktion(fn) {
@@ -284,6 +288,8 @@ export function erstelleLeitstand(db, { holeProzess }) {
       weiter_bei_element_id: w.weiter_element_id,
       weiter_bei: w.weiter_element_name,
       seit: w.gesetzt,
+      erfasst: w.erfasst,
+      nachgetragen: w.gesetzt !== w.erfasst,
       version: w.version,
       treffer: s.trefferZahl.get(w.id).n,
       ...(w.status !== "offen" ? { ergebnis: w.ergebnis, geschlossen: w.geschlossen, notiz: w.schluss_notiz } : {})
@@ -315,6 +321,8 @@ export function erstelleLeitstand(db, { holeProzess }) {
   function laufVoll(lauf) {
     return {
       ...laufKurz(lauf),
+      erfasst: lauf.erfasst,
+      nachgetragen: lauf.begonnen !== lauf.erfasst,
       version_beginn: lauf.version_beginn,
       ...(lauf.status === "abgeschlossen"
         ? { abschluss: { endereignis_id: lauf.end_element_id, endereignis: lauf.end_element_name, ohne_korrektur: lauf.ohne_korrektur === 1, notiz: lauf.abschluss_notiz } }
@@ -324,7 +332,8 @@ export function erstelleLeitstand(db, { holeProzess }) {
       verlauf: s.eintraege.all(lauf.id).map((e) => ({
         nr: e.nr,
         zeit: e.zeit,
-        ...(e.erfasst.slice(0, 16) !== e.zeit.slice(0, 16) ? { erfasst: e.erfasst } : {}),
+        erfasst: e.erfasst,
+        nachgetragen: e.zeit !== e.erfasst,
         art: e.art,
         art_name: ARTEN[e.art]?.name || e.art,
         ...(e.element_id ? { element_id: e.element_id, element: e.element_name } : {}),
@@ -345,7 +354,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
     for (const w of s.offeneWartepunkteLauf.all(lauf.id)) {
       s.wartepunktSchliessen.run("entfallen", zeit, `Mit dem Lauf ${status}.`, w.id);
       eintrag(lauf.id, { art: "warten_beendet", element: { id: w.element_id, name: w.element_name }, version, text: `Wartepunkt entfällt, Lauf ${status}.`, wartepunktId: w.id, daten: { ergebnis: "entfallen" } });
-      entfallen.push(w.id);
+      entfallen.push({ wartepunkt_id: w.id, element_id: w.element_id, element: w.element_name, worauf: w.worauf, frist: w.frist, ergebnis: "entfallen" });
     }
     s.laufEnde.run(status, zeit, endElement?.id || null, endElement?.name || "", ohneKorrektur == null ? null : ohneKorrektur ? 1 : 0, notiz, lauf.id);
     eintrag(lauf.id, { art: status, element: endElement, version, text: notiz, daten: status === "abgeschlossen" ? { ohne_korrektur: ohneKorrektur } : null });
@@ -370,7 +379,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
     const begonnen = beginn || erfasst;
     s.neuerLauf.run(id, st.prozess.id, st.prozess.name, auftrag, begonnen, st.version, aufruf?.laufId || null, aufruf?.element.id || null, aufruf?.element.name || "", begonnen, erfasst);
     for (const b of bezuege) s.bezugNeu.run(id, b.art, b.wert);
-    eintrag(id, { art: "begonnen", zeit: begonnen, version: st.version, text: textStart || auftrag });
+    eintrag(id, { art: "begonnen", zeit: beginn || null, version: st.version, text: textStart || auftrag });
     return s.lauf.get(id);
   }
 
@@ -461,7 +470,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
       if (!ende.ende) throw new LeitstandFehler(`„${ende.name || ende.id}“ ist kein Endereignis. prozess_lesen zeigt die Endereignisse (typ "ende").`);
       const n = text(notiz, { feld: "notiz", max: MAX_KURZ * 2, pflicht: true });
       const folgen = inTransaktion(() => beende(lauf, { status: "abgeschlossen", endElement: ende, ohneKorrektur, notiz: n, version: st.version }));
-      return { ...laufVoll(s.lauf.get(lauf.id)), ...hinweiseBeimEnde(folgen) };
+      return { ...laufVoll(s.lauf.get(lauf.id)), geschlossene_wartepunkte: folgen.entfallen, ...hinweiseBeimEnde(folgen) };
     },
 
     async abbrechen({ laufId, grund }) {
@@ -469,7 +478,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
       const g = text(grund, { feld: "grund", max: MAX_KURZ * 2, pflicht: true });
       const st = await stand(lauf.prozess_id, { pflicht: false });
       const folgen = inTransaktion(() => beende(lauf, { status: "abgebrochen", notiz: g, version: st?.version ?? null }));
-      return { ...laufVoll(s.lauf.get(lauf.id)), ...hinweiseBeimEnde(folgen) };
+      return { ...laufVoll(s.lauf.get(lauf.id)), geschlossene_wartepunkte: folgen.entfallen, ...hinweiseBeimEnde(folgen) };
     },
 
     async wartepunktSetzen({ laufId, elementId, worauf, merkmal, erkennung, frist, beiFristablauf, weiterBeiElementId, seit }) {
@@ -655,6 +664,11 @@ export function erstelleLeitstand(db, { holeProzess }) {
     auswertung({ seit } = {}) {
       const ab = seit == null || seit === "" ? "" : tagAus(seit, "seit");
       const zahl = (n) => Number(n || 0);
+      const enden = new Map();
+      for (const r of s.auswertungEnden.all(ab)) {
+        if (!enden.has(r.prozess_id)) enden.set(r.prozess_id, []);
+        enden.get(r.prozess_id).push({ endereignis_id: r.end_element_id, endereignis: r.end_element_name, anzahl: zahl(r.anzahl), ohne_korrektur: zahl(r.ohne_korrektur), mit_korrektur: zahl(r.mit_korrektur) });
+      }
       return {
         ...(ab ? { seit: ab } : {}),
         prozesse: s.auswertungProzesse.all(ab).map((r) => ({
@@ -666,7 +680,8 @@ export function erstelleLeitstand(db, { holeProzess }) {
           abgebrochen: zahl(r.abgebrochen),
           ohne_korrektur: zahl(r.ohne_korrektur),
           mit_korrektur: zahl(r.mit_korrektur),
-          davon_als_aufruf: zahl(r.als_aufruf)
+          davon_als_aufruf: zahl(r.als_aufruf),
+          endereignisse: enden.get(r.prozess_id) || []
         })),
         aufrufe: s.auswertungAufrufe.all(ab).map((r) => ({
           prozess_id: r.prozess_id,
@@ -684,7 +699,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
 
   function hinweiseBeimEnde({ entfallen, offeneAufrufe }) {
     const hinweise = [];
-    if (entfallen.length) hinweise.push(`${entfallen.length} offene(r) Wartepunkt(e) sind mit dem Lauf entfallen.`);
+    if (entfallen.length) hinweise.push(`Mit dem Lauf geschlossen (entfallen): ${entfallen.map((w) => `${w.wartepunkt_id} an „${w.element || w.element_id}“, Frist ${w.frist}`).join("; ")}.`);
     if (offeneAufrufe.length) hinweise.push(`Aufgerufene Läufe sind noch offen: ${offeneAufrufe.join(", ")}. Der Leitstand beendet sie nicht selbst.`);
     return hinweise.length ? { hinweise } : {};
   }
