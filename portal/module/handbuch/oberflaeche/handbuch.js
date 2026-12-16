@@ -1,4 +1,4 @@
-// Logbuch: BPMN-Datei(en) und Titel rein, Knopf, Handbuch als PDF raus (mehrere Dateien werden zusammengeführt)
+// Logbuch: BPMN-Datei(en) und Titel rein, Format wählen, Knopf, Handbuch als PDF oder ODT raus (mehrere Dateien werden zusammengeführt)
 (function () {
   "use strict";
   const { zeigeMeldung, api, abmelden } = Portal;
@@ -101,6 +101,7 @@
     event.preventDefault();
     if (!dateien.length || !titelFeld.value.trim()) return;
     const titel = titelFeld.value.trim();
+    const format = document.querySelector('input[name="format"]:checked').value;
     knopf.disabled = true;
     knopf.textContent = "Handbuch wird erstellt ...";
     meldung("");
@@ -111,7 +112,7 @@
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ titel, dateien: inhalte })
+        body: JSON.stringify({ titel, format, dateien: inhalte })
       });
       if (res.status === 401 || res.status === 403) {
         location.href = "/";
@@ -121,8 +122,8 @@
         const daten = await res.json().catch(() => ({}));
         throw new Error(daten.fehler || `Fehler ${res.status}`);
       }
-      speichere(await res.blob(), `${titel.replace(/[\\/:*?"<>|]/g, "").trim() || "Prozess"} Handbuch.pdf`);
-      meldung("Das Handbuch ist erstellt und wird heruntergeladen.", "ok");
+      speichere(await res.blob(), `${titel.replace(/[\\/:*?"<>|]/g, "").trim() || "Prozess"} Handbuch.${format}`);
+      meldung(`Das Handbuch ist erstellt und wird heruntergeladen.${format === "odt" ? " Seitenzahlen im Inhaltsverzeichnis erscheinen, wenn Sie das Verzeichnis im Textprogramm aktualisieren." : ""}`, "ok");
       zeigeRueckmeldung(res.headers.get("X-Vorgang"));
     } catch (error) {
       meldung(`Das Handbuch konnte nicht erstellt werden: ${error.message}`, "fehler");

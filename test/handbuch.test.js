@@ -3,8 +3,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { leseHandbuch, handbuchDokument, erzeugeHandbuch, HandbuchFehler } from "../server/handbuch.js";
+import { odtAusGliederung } from "../kern/handbuch/index.js";
 import { bauenAusJson, zuXml } from "../server/pipeline.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -201,4 +203,75 @@ test("Mehrere Dateien: weitere Prozesse als eigene Kapitel mit Zusatz, gleiche I
 test("Mehrere Dateien: kaputte Datei wird mit Namen gemeldet", async () => {
   await assert.rejects(leseHandbuch([{ name: "gut.bpmn", xml: geteiltHaupt }, { name: "kaputt.bpmn", xml: "<kein xml" }]), /„kaputt\.bpmn“/);
   await assert.rejects(leseHandbuch([]), HandbuchFehler);
+});
+
+// ODT: ZIP über das Inhaltsverzeichnis am Dateiende lesen, wie es Textprogramme tun
+function entpacke(zip) {
+  const ende = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]));
+  const dateien = new Map();
+  let p = zip.readUInt32LE(ende + 16);
+  for (let i = 0; i < zip.readUInt16LE(ende + 10); i += 1) {
+    const [verfahren, crc, gepackt, groesse, laenge, start] = [zip.readUInt16LE(p + 10), zip.readUInt32LE(p + 16), zip.readUInt32LE(p + 20), zip.readUInt32LE(p + 24), zip.readUInt16LE(p + 28), zip.readUInt32LE(p + 42)];
+    const name = zip.toString("utf8", p + 46, p + 46 + laenge);
+    assert.equal(zip.readUInt32LE(start), 0x04034b50, `${name}: Anfang stimmt`);
+    const von = start + 30 + zip.readUInt16LE(start + 26) + zip.readUInt16LE(start + 28);
+    const roh = zip.subarray(von, von + gepackt);
+    const daten = verfahren ? zlib.inflateRawSync(roh) : roh;
+    assert.equal(daten.length, groesse);
+    assert.equal(zlib.crc32(daten), crc, `${name}: Prüfsumme`);
+    dateien.set(name, daten.toString("utf8"));
+    p += 46 + laenge;
+  }
+  return dateien;
+}
+
+// Jedes Element wird in der richtigen Reihenfolge geschlossen, keine nackten & oder <
+function pruefeXml(xml) {
+  const offen = [];
+  for (const [, zu, name, leer] of xml.replace(/^<\?xml[^>]*\?>/, "").matchAll(/<(\/?)([\w:-]+)(?:\s+[\w:-]+="[^"<]*")*\s*(\/?)>/g)) {
+    if (zu) assert.equal(offen.pop(), name);
+    else if (!leer) offen.push(name);
+  }
+  assert.deepEqual(offen, []);
+  assert.ok(!/&(?!(amp|lt|gt|quot|apos);)/.test(xml));
+}
+
+test("ODT: gültiges Paket mit mimetype an erster Stelle, alle XML-Dateien wohlgeformt, Vorlagen vorhanden", async () => {
+  const odt = odtAusGliederung(await leseHandbuch(picture), { name: "Seminar", organisation: "Stadt A", stand: "16.12.2026", version: 3, erstelltMit: "Erstellt mit X", fusshinweis: "Wissen und Werkzeug" });
+  assert.equal(odt.toString("latin1", 30, 38 + 39), "mimetypeapplication/vnd.oasis.opendocument.text", "unkomprimiert am Anfang");
+  const dateien = entpacke(odt);
+  assert.deepEqual([...dateien.keys()], ["mimetype", "content.xml", "styles.xml", "meta.xml", "META-INF/manifest.xml"]);
+  for (const [name, inhalt] of dateien) if (name.endsWith(".xml")) pruefeXml(inhalt);
+  const [inhalt, stile] = [dateien.get("content.xml"), dateien.get("styles.xml")];
+  const bekannt = new Set([...`${stile}${inhalt}`.matchAll(/style:name="([^"]+)"/g)].map((t) => t[1]));
+  for (const [, vorlage] of `${inhalt}${stile}`.matchAll(/(?:text:style-name|style:parent-style-name|style:next-style-name|style:master-page-name|style:page-layout-name)="([^"]+)"/g)) assert.ok(bekannt.has(vorlage), vorlage);
+  for (const text of ["Stand: 16.12.2026", "Version 3", "Erstellt mit X", "Wissen und Werkzeug"]) assert.ok(stile.includes(text), text);
+  assert.ok(inhalt.includes("Stadt A"));
+});
+
+test("ODT: gleicher Inhalt wie das PDF, Nummern zählt das Textprogramm, Verzeichnis verweist auf die Kapitel", async () => {
+  const handbuch = await leseHandbuch(picture);
+  const inhalt = entpacke(odtAusGliederung(handbuch, {})).get("content.xml");
+  const koepfe = [...inhalt.matchAll(/<text:h text:style-name="Heading_20_(\d+)" text:outline-level="(\d+)"><text:bookmark text:name="([^"]+)"\/>([^<]*)<\/text:h>/g)];
+  const pdf = handbuchDokument(handbuch, {}).content.filter((k) => k.headlineLevel);
+  assert.deepEqual(koepfe.map((t) => [Number(t[1]), Number(t[2]), t[4]]), pdf.map((k) => [k.headlineLevel, k.headlineLevel, k.text.replace(/^[\d.]+ {2}/, "")]));
+  const ziele = [...inhalt.matchAll(/xlink:href="#([^"]+)"/g)].map((t) => t[1]);
+  assert.deepEqual(ziele, koepfe.filter((t) => Number(t[1]) <= 3).map((t) => t[3]), "Verzeichnis bis zur dritten Ebene");
+  assert.ok(inhalt.includes("Keine Beschreibung hinterlegt."));
+  assert.ok(inhalt.includes("Siehe Modell „Rechnungswesen: Rechnung stellen“"));
+});
+
+test("ODT: Aufzählungen, Adressen, Zeilenwechsel, Angaben und Sonderzeichen", () => {
+  const eintrag = (arbeitshilfe, name = "A") => ({ art: "aufgabe", id: "a", name, hinweis: "", wissen: { rechtsgrundlagen: ["§ 1 <Gesetz>"] }, eintraege: [], arbeitshilfe });
+  const handbuch = { titel: "T", einfuehrung: "", kapitel: [{ titel: "K", eintraege: [
+    eintrag("Vorab:\nZeile zwei\n - Eins\n  - Unter\n - Zwei https://example.org/?a=1&b=2\n\nSchluss.", "Prüfen & \"Zeichnen\"\u0001 \ud83d\ude00\ud800"),
+    eintrag("  - Tief zuerst\n- Dann oben")] }] };
+  const inhalt = entpacke(odtAusGliederung(handbuch, {})).get("content.xml");
+  pruefeXml(inhalt);
+  const p = (text) => `<text:p text:style-name="Listenpunkt">${text}</text:p>`;
+  assert.ok(inhalt.includes("Vorab:<text:line-break/>Zeile zwei"));
+  assert.ok(inhalt.includes(`<text:list text:style-name="Aufzaehlung"><text:list-item>${p("Eins")}<text:list><text:list-item>${p("Unter")}</text:list-item></text:list></text:list-item><text:list-item>${p('Zwei <text:a xlink:type="simple" xlink:href="https://example.org/?a=1&amp;b=2" text:style-name="Internet_20_link" text:visited-style-name="Internet_20_link">https://example.org/?a=1&amp;b=2</text:a>')}</text:list-item></text:list>`));
+  assert.ok(inhalt.includes(`<text:list-item><text:list><text:list-item>${p("Tief zuerst")}</text:list-item></text:list></text:list-item><text:list-item>${p("Dann oben")}`));
+  assert.ok(inhalt.includes("Prüfen &amp; &quot;Zeichnen&quot; \u{1F600}</text:h>"), "Steuerzeichen und halbe Zeichen entfallen");
+  assert.ok(inhalt.includes("Rechtsgrundlagen</text:p>") && inhalt.includes(p("§ 1 &lt;Gesetz&gt;")));
 });

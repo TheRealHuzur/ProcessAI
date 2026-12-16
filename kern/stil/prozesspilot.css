@@ -154,6 +154,13 @@ a:hover { color: var(--pp-teal-hover); }
 }
 .pp-field:focus-visible { outline: 1px solid var(--pp-teal); border-color: var(--pp-teal); box-shadow: var(--pp-focus); }
 .pp-field--error { border-color: var(--pp-error); }
+.pp-choice { border: 0; margin: 10px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 14px; }
+.pp-choice .pp-label { margin: 0 0 8px; padding: 0; }
+.pp-choice__item { flex: 1 1 220px; display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--pp-border-field); border-radius: var(--pp-radius-sm); font-size: 14px; cursor: pointer; }
+.pp-choice__item strong { color: var(--pp-navy); font-size: 16px; }
+.pp-choice__item input { margin: 5px 0 0; accent-color: var(--pp-teal); }
+.pp-choice__item:has(input:checked) { border-color: var(--pp-teal); background: var(--pp-teal-soft); }
+.pp-choice__item:has(input:focus-visible) { box-shadow: var(--pp-focus); }
 .pp-message { padding: 10px 14px; border-radius: var(--pp-radius-sm); font-size: 15px; }
 .pp-message--error { background: var(--pp-error-soft); color: var(--pp-error); }
 .pp-message--success { background: var(--pp-success-soft); color: var(--pp-success); }

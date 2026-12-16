@@ -3,6 +3,7 @@
 import pdfmake from "pdfmake";
 import "../modellierung/wissen.js";
 import { einzeilig, leseHandbuch } from "./lesen.js";
+import { datumHeute, hinweisZu, textbloecke, textteile } from "./text.js";
 
 const PPWissen = globalThis.PPWissen;
 
@@ -14,63 +15,33 @@ pdfmake.setUrlAccessPolicy(() => false);
 
 const FARBE = { akzent: "#0a7d94", text: "#0f1c2e", grau: "#4e6680", linie: "#c9d8e6" };
 
-const URL_MUSTER = /(https?:\/\/[^\s]+)/g;
-
 // Text mit anklickbaren Adressen; ohne Adresse bleibt es ein schlichter Text
 function textOderLinks(zeile) {
   return /https?:\/\//.test(zeile) ? mitLinks(zeile) : zeile;
 }
 
 function mitLinks(zeile) {
-  return zeile.split(URL_MUSTER).filter(Boolean).map((teil) => (/^https?:\/\//.test(teil) ? { text: teil, link: teil, color: FARBE.akzent } : teil));
+  return textteile(zeile).map((t) => (t.link ? { text: t.text, link: t.link, color: FARBE.akzent } : t.text));
 }
 
-const LISTENPUNKT = /^(\s*)[-–•*]\s+(.*)$/;
-
-// Aufzählungszeilen ("- Punkt", eingerückt "  - Unterpunkt") als verschachtelte Liste für pdfmake
-function liste(zeilen) {
-  const tiefen = zeilen.map((z) => z.einzug);
-  const stufen = [...new Set(tiefen)].sort((a, b) => a - b);
+// Aufzählung als verschachtelte Liste für pdfmake
+function liste(punkte) {
   const wurzel = [];
   const stapel = [wurzel];
-  for (const z of zeilen) {
-    const ebene = stufen.indexOf(z.einzug);
-    while (stapel.length > ebene + 1) stapel.pop();
-    while (stapel.length < ebene + 1) {
+  for (const p of punkte) {
+    while (stapel.length > p.ebene + 1) stapel.pop();
+    while (stapel.length < p.ebene + 1) {
       const unter = [];
-      const oben = stapel[stapel.length - 1];
-      oben.push({ ul: unter });
+      stapel[stapel.length - 1].push({ ul: unter });
       stapel.push(unter);
     }
-    stapel[stapel.length - 1].push({ text: textOderLinks(z.text) });
+    stapel[stapel.length - 1].push({ text: textOderLinks(p.text) });
   }
   return { ul: wurzel, style: "liste" };
 }
 
-// Text in Absätze und Aufzählungen zerlegen; leere Listenpunkte entfallen
 function absaetze(text) {
-  const knoten = [];
-  for (const block of text.split(/\n\s*\n/)) {
-    let zeilen = [];
-    let punkte = [];
-    const fertigText = () => { if (zeilen.length) knoten.push({ text: textOderLinks(zeilen.join("\n")), style: "absatz" }); zeilen = []; };
-    const fertigListe = () => { if (punkte.length) knoten.push(liste(punkte)); punkte = []; };
-    for (const zeile of block.split("\n")) {
-      const treffer = zeile.match(LISTENPUNKT);
-      if (treffer) {
-        fertigText();
-        if (treffer[2].trim()) punkte.push({ einzug: treffer[1].replace(/\t/g, "  ").length, text: treffer[2].trim() });
-      } else if (zeile.trim() === "-") {
-        continue;
-      } else if (zeile.trim()) {
-        fertigListe();
-        zeilen.push(zeile.trim());
-      }
-    }
-    fertigText();
-    fertigListe();
-  }
-  return knoten;
+  return textbloecke(text).map((b) => (b.art === "liste" ? liste(b.punkte) : { text: textOderLinks(b.text), style: "absatz" }));
 }
 
 function ueberschrift(nummer, text, ebene) {
@@ -90,17 +61,10 @@ function eintragInhalt(e, nummer, ebene) {
     if (!werte.length) continue;
     inhalt.push({ text: f.titel, style: "feldTitel" }, { ul: werte.map((w) => ({ text: mitLinks(w) })), style: "liste" });
   }
-  if (e.hinweis) inhalt.push({ text: e.hinweis, style: "fehlt" });
-  const hatInhalt = e.arbeitshilfe || e.hinweis || !PPWissen.istLeer(e.wissen);
-  if (!hatInhalt && !e.eintraege.length && e.art !== "bahn") {
-    inhalt.push({ text: e.art === "teilprozess" ? "Keine Beschreibung hinterlegt." : "Noch keine Arbeitshilfe hinterlegt.", style: "fehlt" });
-  }
+  const hinweis = hinweisZu(e);
+  if (hinweis) inhalt.push({ text: hinweis, style: "fehlt" });
   e.eintraege.forEach((kind, i) => inhalt.push(...eintragInhalt(kind, `${nummer}.${i + 1}`, ebene + 1)));
   return inhalt;
-}
-
-function datumHeute() {
-  return new Intl.DateTimeFormat("de-DE", { timeZone: "Europe/Berlin", day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date());
 }
 
 // Optionen: name (Titel statt Modellname), version, stand, organisation (über dem Titel),

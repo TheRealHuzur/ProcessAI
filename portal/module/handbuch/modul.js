@@ -1,6 +1,6 @@
-// Modul Logbuch (ID handbuch): BPMN-Datei(en) und Titel rein, Handbuch als PDF raus. Mehrere Dateien
+// Modul Logbuch (ID handbuch): BPMN-Datei(en) und Titel rein, Handbuch als PDF oder bearbeitbare ODT-Datei raus. Mehrere Dateien
 // werden zu einem Handbuch zusammengeführt (PICTURE exportiert teils je Diagramm eine Datei). Mehr sieht der
-// Kunde nicht. Im Hintergrund bleiben jede hochgeladene Datei und jedes erzeugte PDF auf dem Server, dazu
+// Kunde nicht. Im Hintergrund bleiben jede hochgeladene Datei und jedes erzeugte Handbuch auf dem Server, dazu
 // Kennzahlen je Handbuch (Übungsmaterial zur Verbesserung, mit den Kunden abgesprochen). Dem Kunden wird
 // davon nichts angezeigt; auswerten kann nur die Verwaltung (Router verwaltung).
 import crypto from "node:crypto";
@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
-import { leseHandbuch, pdfAusGliederung, bestandteile, HandbuchFehler } from "../../../kern/handbuch/index.js";
+import { leseHandbuch, pdfAusGliederung, odtAusGliederung, ODT_TYP, bestandteile, HandbuchFehler } from "../../../kern/handbuch/index.js";
 import { auswertung } from "./auswertung.js";
 
 const MAX_GROESSE = "30mb";
@@ -73,8 +73,13 @@ const MIGRATIONEN = [
      text TEXT NOT NULL DEFAULT '',
      zeit TEXT NOT NULL
    );
-   CREATE INDEX idx_hb_rueckmeldungen_vorgang ON hb_rueckmeldungen(vorgang, id);`
+   CREATE INDEX idx_hb_rueckmeldungen_vorgang ON hb_rueckmeldungen(vorgang, id);`,
+  // Ausgabeformat, das der Kunde gewählt hat; die ODT-Datei liegt neben dem PDF (gleicher Name, Endung .odt)
+  `ALTER TABLE hb_handbuecher ADD COLUMN format TEXT NOT NULL DEFAULT 'pdf';`
 ];
+
+const FORMATE = { pdf: "application/pdf", odt: ODT_TYP };
+const odtPfad = (pdfRelativ) => String(pdfRelativ || "").replace(/\.pdf$/, ".odt");
 
 class EingabeFehler extends Error {}
 
@@ -143,17 +148,19 @@ function router({ db, kern, datenDir }) {
                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const vermerken = db.prepare(`INSERT INTO hb_handbuecher (vorgang, mandant_id, titel, dateien, upload_groesse, werkzeug, status, meldung,
                                   pdf, pdf_groesse, seiten, kapitel, schritte, mit_arbeitshilfe, mit_angaben, fehlende_unterdiagramme, dauer_ms, erstellt,
-                                  arbeitshilfe_zeichen, bestandteile)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+                                  arbeitshilfe_zeichen, bestandteile, format)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const ablegenRueckmeldung = db.prepare("INSERT INTO hb_rueckmeldungen (vorgang, mandant_id, passt, text, zeit) VALUES (?, ?, ?, ?, ?)");
   const eigenesHandbuch = db.prepare("SELECT status FROM hb_handbuecher WHERE vorgang = ? AND mandant_id = ?");
   const r = express.Router();
 
-  // Erwartet JSON { titel, dateien: [{ name, inhalt }] }; inhalt ist der Text der BPMN-Datei
+  // Erwartet JSON { titel, format, dateien: [{ name, inhalt }] }; inhalt ist der Text der BPMN-Datei, format "pdf" (Vorgabe) oder "odt"
   r.post("/erstellen", express.json({ limit: MAX_GROESSE }), async (req, res) => {
     let dateien;
     let titel;
+    const format = (req.body && req.body.format) ?? "pdf";
     try {
+      if (typeof format !== "string" || !Object.hasOwn(FORMATE, format)) throw new EingabeFehler("Bitte PDF oder ODT als Format wählen.");
       const roh = Array.isArray(req.body && req.body.dateien) ? req.body.dateien : [];
       if (!roh.length) throw new EingabeFehler("Bitte mindestens eine BPMN-Datei auswählen.");
       if (roh.length > MAX_DATEIEN) throw new EingabeFehler(`Höchstens ${MAX_DATEIEN} Dateien auf einmal.`);
@@ -183,20 +190,24 @@ function router({ db, kern, datenDir }) {
       return { ...d, id, relativ };
     });
 
+    // Das PDF entsteht auch bei ODT, nur im Hintergrund: Seitenzahl und Auswertung bleiben so vollständig
     let pdf = null;
+    let odt = null;
     let meldung = "";
     let zahlen = {};
     const start = Date.now();
     try {
       const gliederung = await leseHandbuch(dateien.map((d) => ({ name: d.name, xml: d.inhalt })));
       zahlen = kennzahlen(gliederung);
-      pdf = await pdfAusGliederung(gliederung, {
+      const optionen = {
         name: titel,
         stand: datumHeute(),
         organisation: req.mandant.name,
         erstelltMit: ERSTELLT_MIT,
         fusshinweis: FUSSHINWEIS
-      });
+      };
+      if (format === "odt") odt = odtAusGliederung(gliederung, optionen);
+      pdf = await pdfAusGliederung(gliederung, optionen);
     } catch (error) {
       meldung = error instanceof HandbuchFehler ? error.message : "Unerwarteter Fehler beim Erstellen des Handbuchs.";
       if (!(error instanceof HandbuchFehler)) console.error("Handbuch fehlgeschlagen:", error);
@@ -205,13 +216,14 @@ function router({ db, kern, datenDir }) {
     const dauer = Date.now() - start;
     const status = pdf ? "ok" : "fehler";
     const zeit = new Date().toISOString();
-    // Auch das PDF bleibt im Hintergrund, unter der Vorgangs-ID
+    // Auch das Handbuch bleibt im Hintergrund, unter der Vorgangs-ID
     let pdfRelativ = "";
     if (pdf) {
       try {
         fs.mkdirSync(path.join(datenDir, "handbuecher", req.mandant.id), { recursive: true });
         pdfRelativ = path.join("handbuecher", req.mandant.id, `${vorgang}.pdf`);
         fs.writeFileSync(path.join(datenDir, pdfRelativ), Buffer.from(pdf));
+        if (odt) fs.writeFileSync(path.join(datenDir, odtPfad(pdfRelativ)), odt);
       } catch (error) {
         pdfRelativ = "";
         console.error("Handbuch nicht abgelegt:", error);
@@ -228,7 +240,7 @@ function router({ db, kern, datenDir }) {
     try {
       vermerken.run(vorgang, req.mandant.id, titel, dateien.length, dateien.reduce((s, d) => s + Buffer.byteLength(d.inhalt), 0), werkzeug, status, meldung,
         pdfRelativ, pdf ? pdf.length : 0, pdf ? seitenImPdf(pdf) : null, zahlen.kapitel ?? null, zahlen.schritte ?? null, zahlen.mit_arbeitshilfe ?? null,
-        zahlen.mit_angaben ?? null, zahlen.fehlende_unterdiagramme ?? null, dauer, zeit, zahlen.arbeitshilfe_zeichen ?? null, teile);
+        zahlen.mit_angaben ?? null, zahlen.fehlende_unterdiagramme ?? null, dauer, zeit, zahlen.arbeitshilfe_zeichen ?? null, teile, format);
     } catch (error) {
       console.error("Handbuch nicht vermerkt:", error);
     }
@@ -244,12 +256,12 @@ function router({ db, kern, datenDir }) {
     kern.protokolliere({ mandantId: req.mandant.id, modulId: "handbuch", aktion: "handbuch erstellt", ergebnis: status, details: `${namen}${meldung ? `: ${meldung}` : ""}` });
 
     if (!pdf) return res.status(422).json({ fehler: meldung });
-    const datei = `${titel.replace(/[^\p{L}\p{N} _-]/gu, "").trim() || "Prozess"} Handbuch.pdf`;
-    res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="handbuch.pdf"; filename*=UTF-8''${encodeURIComponent(datei)}`);
+    const datei = `${titel.replace(/[^\p{L}\p{N} _-]/gu, "").trim() || "Prozess"} Handbuch.${format}`;
+    res.setHeader("Content-Type", FORMATE[format]);
+    res.setHeader("Content-Disposition", `attachment; filename="handbuch.${format}"; filename*=UTF-8''${encodeURIComponent(datei)}`);
     // Für die Rückmeldung „Passt das Handbuch?“ (gleiche Herkunft, kein CORS nötig)
     res.setHeader("X-Vorgang", vorgang);
-    return res.send(Buffer.from(pdf));
+    return res.send(odt || Buffer.from(pdf));
   });
 
   // Rückmeldung zum eigenen, erfolgreich erstellten Handbuch: { vorgang, passt, text }. Jede bleibt erhalten, die letzte gilt.
@@ -267,7 +279,7 @@ function router({ db, kern, datenDir }) {
   return r;
 }
 
-// Nur für die Verwaltung (unter /api/verwaltung/m/handbuch): Liste der Handbücher, Download von PDF und Dateien.
+// Nur für die Verwaltung (unter /api/verwaltung/m/handbuch): Liste der Handbücher, Download von PDF, ODT und Dateien.
 // Pfade kommen immer aus der Datenbank, nie aus der Anfrage.
 function verwaltung({ db, datenDir }) {
   const q = {
@@ -294,6 +306,10 @@ function verwaltung({ db, datenDir }) {
     const h = q.pdf.get(String(req.params.vorgang));
     return senden(res, h && h.pdf, `${(h && h.titel) || "Handbuch"}.pdf`, "application/pdf");
   });
+  r.get("/handbuecher/:vorgang/odt", (req, res) => {
+    const h = q.pdf.get(String(req.params.vorgang));
+    return senden(res, h && odtPfad(h.pdf), `${(h && h.titel) || "Handbuch"}.odt`, ODT_TYP);
+  });
   r.get("/auswertung", (req, res) => {
     res.json(auswertung(db, { zeitraum: req.query.zeitraum, mandant: req.query.mandant ? String(req.query.mandant) : null }));
   });
@@ -307,7 +323,7 @@ function verwaltung({ db, datenDir }) {
 export default {
   id: "handbuch",
   name: "Logbuch",
-  beschreibung: "BPMN-Modell hochladen (auch mehrere Dateien), Titel eingeben und ein Handbuch als PDF erstellen.",
+  beschreibung: "BPMN-Modell hochladen (auch mehrere Dateien), Titel eingeben und ein Handbuch als PDF oder bearbeitbare Datei erstellen.",
   icon: "book",
   knopf: "Handbuch erstellen",
   migrationen: MIGRATIONEN,

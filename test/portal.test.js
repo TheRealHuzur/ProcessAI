@@ -128,7 +128,7 @@ test("Freischalten je Mandant und Modul, Lizenz test oder voll", async () => {
   // Werkzeugkarte der Startseite: Daten aus dem Steckbrief
   assert.deepEqual(s.daten.module[0], {
     id: "handbuch", name: "Logbuch", icon: "book", knopf: "Handbuch erstellen", adresse: "/m/handbuch/",
-    beschreibung: "BPMN-Modell hochladen (auch mehrere Dateien), Titel eingeben und ein Handbuch als PDF erstellen."
+    beschreibung: "BPMN-Modell hochladen (auch mehrere Dateien), Titel eingeben und ein Handbuch als PDF oder bearbeitbare Datei erstellen."
   });
   assert.equal((await amtA("/m/handbuch/")).status, 200);
 });
@@ -288,6 +288,33 @@ test("Rückmeldung „Passt das Handbuch?“ nur zum eigenen, erfolgreichen Hand
   assert.equal(l.kopf.passt_nicht.wert, 1);
 });
 
+test("Logbuch als ODT: bearbeitbare Datei statt PDF, PDF und ODT bleiben im Hintergrund, Download nur für die Verwaltung", async () => {
+  const erstelle = (format) => amtA("/api/m/handbuch/erstellen", { method: "POST", body: { titel: "Bearbeitbar", format, dateien: [{ name: "r.bpmn", inhalt: teilprozesse }] } });
+  const odt = await erstelle("odt");
+  assert.equal(odt.status, 200);
+  assert.equal(odt.headers.get("content-type"), "application/vnd.oasis.opendocument.text");
+  assert.match(odt.headers.get("content-disposition"), /Bearbeitbar%20Handbuch\.odt/);
+  assert.equal(odt.daten.subarray(0, 2).toString(), "PK");
+  const pdf = await erstelle("pdf");
+  assert.equal(pdf.headers.get("content-type"), "application/pdf");
+  for (const falsch of ["docx", "toString", "", 1, ["odt"]]) {
+    assert.equal((await erstelle(falsch)).status, 400, JSON.stringify(falsch));
+  }
+  const vorgang = odt.headers.get("x-vorgang");
+  const db = oeffnePortalDatenbank(tmp, [...MODULE, notizen]);
+  const zeile = (v) => db.prepare("SELECT format, pdf, seiten FROM hb_handbuecher WHERE vorgang = ?").get(v);
+  const [a, b] = [zeile(vorgang), zeile(pdf.headers.get("x-vorgang"))];
+  db.close();
+  assert.equal(a.format, "odt");
+  assert.ok(a.seiten > 0, "Seitenzahl aus dem PDF im Hintergrund");
+  assert.equal(b.format, "pdf");
+  const abruf = (client, v, art) => client(`/api/verwaltung/m/handbuch/handbuecher/${v}/${art}`);
+  assert.deepEqual((await abruf(admin, vorgang, "odt")).daten, odt.daten);
+  assert.equal((await abruf(admin, vorgang, "pdf")).daten.subarray(0, 5).toString(), "%PDF-");
+  assert.equal((await abruf(admin, pdf.headers.get("x-vorgang"), "odt")).status, 404, "nur PDF gewählt");
+  assert.equal((await abruf(amtA, vorgang, "odt")).status, 401);
+});
+
 test("Aufruf der Logbuch-Seite wird mitgeschrieben, höchstens einmal je 30 Minuten; Auswertung nur für die Verwaltung", async () => {
   const zaehle = () => {
     const db = oeffnePortalDatenbank(tmp, [...MODULE, notizen]);
@@ -329,7 +356,7 @@ test("Weiteres Modul ohne Änderung am Kontokern: freischalten, eigene Daten je 
 test("Migrationen je Bereich: erneutes Öffnen ändert nichts, neues Modul kommt dazu", () => {
   const db = oeffnePortalDatenbank(tmp, [...MODULE, notizen]);
   const stand = db.prepare("SELECT bereich, version FROM schema_stand ORDER BY bereich").all().map((z) => [z.bereich, z.version]);
-  assert.deepEqual(stand, [["konten", 2], ["modul:handbuch", 4], ["modul:modellierung", 1], ["modul:notizen", 1]]);
+  assert.deepEqual(stand, [["konten", 2], ["modul:handbuch", 5], ["modul:modellierung", 1], ["modul:notizen", 1]]);
   db.close();
 });
 
@@ -355,12 +382,12 @@ test("Migration 3 des Logbuchs trägt vorhandene Handbücher nach", () => {
   upload.run("u3", "v2", "c.bpmn", 7, "fehler", "2026-11-25T10:00:00Z");
   db.close();
   db = oeffnePortalDatenbank(dir, MODULE);
-  const zeilen = db.prepare("SELECT vorgang, dateien, upload_groesse, status, pdf, seiten FROM hb_handbuecher ORDER BY vorgang").all().map((z) => ({ ...z }));
+  const zeilen = db.prepare("SELECT vorgang, dateien, upload_groesse, status, pdf, seiten, format FROM hb_handbuecher ORDER BY vorgang").all().map((z) => ({ ...z }));
   db.close();
   fs.rmSync(dir, { recursive: true, force: true });
   assert.deepEqual(zeilen, [
-    { vorgang: "v1", dateien: 2, upload_groesse: 15, status: "ok", pdf: "", seiten: null },
-    { vorgang: "v2", dateien: 1, upload_groesse: 7, status: "fehler", pdf: "", seiten: null }
+    { vorgang: "v1", dateien: 2, upload_groesse: 15, status: "ok", pdf: "", seiten: null, format: "pdf" },
+    { vorgang: "v2", dateien: 1, upload_groesse: 7, status: "fehler", pdf: "", seiten: null, format: "pdf" }
   ]);
 });
 

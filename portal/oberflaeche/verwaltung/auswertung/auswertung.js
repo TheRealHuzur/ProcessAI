@@ -323,9 +323,10 @@
       el("span", { class: "pp-small", text: h.werkzeug || "–" }),
       el("div", { class: "pp-small aw-dateien" },
         h.pdf ? el("div", {}, el("a", { href: `${B}/handbuecher/${encodeURIComponent(h.vorgang)}/pdf`, text: "PDF" })) : null,
+        h.pdf && h.format === "odt" ? el("div", {}, el("a", { href: `${B}/handbuecher/${encodeURIComponent(h.vorgang)}/odt`, text: "ODT (gewählt)" })) : null,
         ...h.dateien_liste.map((d) => el("div", {}, el("a", { href: `${B}/dateien/${encodeURIComponent(d.id)}`, text: d.name }))))
     ]);
-    return karte("Handbücher", "Jedes Handbuch dieser Auswahl mit Kennzahlen; PDF und Originaldateien zum Herunterladen.",
+    return karte("Handbücher", "Jedes Handbuch dieser Auswahl mit Kennzahlen; PDF, bearbeitbare Datei (ODT, wenn gewählt) und Originaldateien zum Herunterladen.",
       zeilen.length ? tabelle(["Zeit", "Organisation", "Titel", "Ergebnis", "Inhalt", "Herkunft", "Dateien"], zeilen) : leer("Keine Handbücher in diesem Zeitraum."));
   }
 

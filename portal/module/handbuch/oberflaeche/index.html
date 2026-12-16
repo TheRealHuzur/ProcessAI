@@ -54,6 +54,12 @@
         <label class="pp-label" for="titel">Titel des Handbuchs</label>
         <input class="pp-field" type="text" id="titel" maxlength="150" placeholder="z. B. Antrag auf Teilzeit bearbeiten" required>
 
+        <fieldset class="pp-choice">
+          <legend class="pp-label">Format</legend>
+          <label class="pp-choice__item"><input type="radio" name="format" value="pdf" checked><span><strong>PDF</strong><br>Fertiges Handbuch zum Lesen und Drucken</span></label>
+          <label class="pp-choice__item"><input type="radio" name="format" value="odt"><span><strong>Bearbeitbar (ODT)</strong><br>Öffnet in Word und LibreOffice</span></label>
+        </fieldset>
+
         <div class="pp-card__action">
           <button class="pp-btn pp-btn--primary" id="btn-erstellen" type="submit" disabled>Handbuch erstellen</button>
         </div>
