@@ -71,82 +71,121 @@
     </header>
 
     <main class="app-main" id="app-main">
-      <aside class="panel panel-erfassen" aria-label="Prozess erfassen">
-        <div class="panel-block">
-          <label class="field-label" for="prozessname">Name des Prozesses</label>
-          <input class="input" id="prozessname" type="text" placeholder="z. B. Antrag auf Wohngeld bearbeiten" autocomplete="off">
-        </div>
-
-        <div class="panel-block">
-          <label class="field-label" for="prozess-kurz">Kurzbeschreibung <span class="muted" id="kurz-zaehler"></span></label>
-          <textarea class="input textarea-kurz" id="prozess-kurz" rows="2" maxlength="300" placeholder="Worum geht es? Erscheint auf der Karte im Prozessregister."></textarea>
-        </div>
-
-        <div class="panel-reihe">
+      <aside class="panel panel-erfassen" id="panel-erfassen" aria-label="Prozess erfassen und ändern">
+        <div class="panel-inhalt">
           <div class="panel-block">
-            <label class="field-label" for="prozess-ordner">Ordner</label>
-            <select class="input" id="prozess-ordner"></select>
+            <div class="panel-kopf">
+              <label class="field-label" for="prozessname">Name des Prozesses</label>
+              <button class="btn btn-ghost btn-icon" id="btn-panel-zu" type="button" title="Linken Bereich einklappen" aria-label="Linken Bereich einklappen" aria-controls="panel-erfassen" aria-expanded="true">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16"></path><path d="M16 10l-2 2 2 2"></path></svg>
+              </button>
+            </div>
+            <input class="input" id="prozessname" type="text" placeholder="z. B. Antrag auf Wohngeld bearbeiten" autocomplete="off">
           </div>
-          <div class="panel-block" id="block-prozess-bereich" hidden>
-            <label class="field-label" for="prozess-bereich">Arbeitsbereich</label>
-            <select class="input" id="prozess-bereich" title="Verschiebt den Prozess sofort in einen anderen Arbeitsbereich, dort auf die oberste Ebene"></select>
+
+          <div class="panel-block">
+            <label class="field-label" for="prozess-kurz">Kurzbeschreibung <span class="muted" id="kurz-zaehler"></span></label>
+            <textarea class="input textarea-kurz" id="prozess-kurz" rows="2" maxlength="300" placeholder="Worum geht es? Erscheint auf der Karte im Prozessregister."></textarea>
           </div>
+
+          <div class="panel-reihe">
+            <div class="panel-block">
+              <label class="field-label" for="prozess-ordner">Ordner</label>
+              <select class="input" id="prozess-ordner"></select>
+            </div>
+            <div class="panel-block" id="block-prozess-bereich" hidden>
+              <label class="field-label" for="prozess-bereich">Arbeitsbereich</label>
+              <select class="input" id="prozess-bereich" title="Verschiebt den Prozess sofort in einen anderen Arbeitsbereich, dort auf die oberste Ebene"></select>
+            </div>
+          </div>
+
+          <div class="panel-block mic-block">
+            <button class="mic-button" id="btn-mikro" type="button" aria-pressed="false">
+              <span class="mic-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0"></path><path d="M12 18v3"></path></svg>
+              </span>
+              <span class="mic-text" id="mikro-text">Einsprechen</span>
+            </button>
+            <p class="mic-status" id="mikro-status">Erzähl den Prozess einfach so, wie du ihn jemandem erklären würdest.</p>
+          </div>
+
+          <div class="panel-block grow">
+            <label class="field-label" for="quelltext">Prozessbeschreibung <span class="muted" id="quelltext-zaehler"></span></label>
+            <textarea class="input textarea" id="quelltext" placeholder="Hier landet, was du einsprichst. Du kannst auch tippen oder einfügen und alles korrigieren, bevor das Modell entsteht."></textarea>
+          </div>
+
+          <div class="panel-block">
+            <label class="field-label" for="modell">KI-Modell</label>
+            <select class="input" id="modell"></select>
+          </div>
+
+          <div class="panel-block">
+            <button class="btn btn-primary btn-big" id="btn-erzeugen" type="button">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"></path><path d="M13 6l6 6-6 6"></path></svg>
+              Modell erzeugen
+            </button>
+            <p class="progress" id="fortschritt" hidden></p>
+          </div>
+
+          <section class="panel-block ergebnis" id="ergebnis" hidden aria-live="polite">
+            <div id="block-aenderungen" hidden>
+              <h2 class="ergebnis-titel">Was die KI geändert hat</h2>
+              <ul class="befund-liste" id="liste-aenderungen"></ul>
+            </div>
+            <h2 class="ergebnis-titel">Regelcheck</h2>
+            <p class="ergebnis-zusammenfassung" id="ergebnis-zusammenfassung"></p>
+            <ul class="befund-liste" id="liste-fehler"></ul>
+            <ul class="befund-liste" id="liste-hinweise"></ul>
+            <div id="block-unklarheiten" hidden>
+              <h3 class="ergebnis-untertitel">Fragen der KI <span class="muted">(anklicken, um zu antworten)</span></h3>
+              <ul class="befund-liste" id="liste-unklarheiten"></ul>
+            </div>
+            <div id="block-nicht-modelliert" hidden>
+              <h3 class="ergebnis-untertitel">Nicht im Modell, aber erzählt</h3>
+              <ul class="befund-liste" id="liste-nicht-modelliert"></ul>
+            </div>
+          </section>
+
+          <button class="btn btn-ghost btn-klein btn-danger prozess-loeschen" id="btn-prozess-loeschen" type="button" hidden>Prozess löschen</button>
         </div>
 
-        <div class="panel-block mic-block">
-          <button class="mic-button" id="btn-mikro" type="button" aria-pressed="false">
-            <span class="mic-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0"></path><path d="M12 18v3"></path></svg>
-            </span>
-            <span class="mic-text" id="mikro-text">Einsprechen</span>
-          </button>
-          <p class="mic-status" id="mikro-status">Erzähl den Prozess einfach so, wie du ihn jemandem erklären würdest.</p>
-        </div>
-
-        <div class="panel-block grow">
-          <label class="field-label" for="quelltext">Prozessbeschreibung <span class="muted" id="quelltext-zaehler"></span></label>
-          <textarea class="input textarea" id="quelltext" placeholder="Hier landet, was du einsprichst. Du kannst auch tippen oder einfügen und alles korrigieren, bevor das Modell entsteht."></textarea>
-        </div>
-
-        <div class="panel-block">
-          <label class="field-label" for="modell">KI-Modell</label>
-          <select class="input" id="modell"></select>
-        </div>
-
-        <div class="panel-block">
-          <button class="btn btn-primary btn-big" id="btn-erzeugen" type="button">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"></path><path d="M13 6l6 6-6 6"></path></svg>
-            Modell erzeugen
-          </button>
-          <p class="progress" id="fortschritt" hidden></p>
-        </div>
-
-        <section class="panel-block ergebnis" id="ergebnis" hidden aria-live="polite">
-          <div id="block-aenderungen" hidden>
-            <h2 class="ergebnis-titel">Was die KI geändert hat</h2>
-            <ul class="befund-liste" id="liste-aenderungen"></ul>
+        <div class="panel-fuss">
+          <p class="leitsatz">Die KI entwirft, du prüfst und gibst frei.</p>
+          <div class="befehl" role="group" aria-label="Modell per Anweisung ändern">
+            <p class="progress befehl-fortschritt" id="befehl-fortschritt" role="status" hidden></p>
+            <label class="field-label" for="befehl">Was soll sich ändern?</label>
+            <div class="befehl-bezug" id="befehl-bezug">
+              <span class="befehl-bezug-text" id="befehl-bezug-text">Bezieht sich auf: ganzes Modell</span>
+              <button class="btn btn-ghost btn-icon" id="btn-bezug-weg" type="button" aria-label="Bezug entfernen" title="Bezug entfernen" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+              </button>
+            </div>
+            <textarea class="input befehl-text" id="befehl" rows="3" autocomplete="off" maxlength="2000" placeholder="z. B. „Nach Antrag prüfen kommt noch Rechnung buchen“"></textarea>
+            <div class="befehl-zeile">
+              <button class="mic-mini" id="btn-befehl-mikro" type="button" aria-label="Änderung einsprechen" aria-pressed="false" title="Änderung einsprechen, zum Ausführen erneut drücken">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0"></path><path d="M12 18v3"></path></svg>
+              </button>
+              <button class="btn btn-primary" id="btn-befehl" type="button" title="Ändern (Enter, neue Zeile mit Umschalt und Enter)">Ändern</button>
+              <button class="btn btn-secondary" id="btn-rueckgaengig" type="button" hidden title="Stand vor der letzten KI-Änderung wiederherstellen">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5"></path><path d="M4 9h11a5 5 0 0 1 0 10h-3"></path></svg>
+                Rückgängig
+              </button>
+            </div>
           </div>
-          <h2 class="ergebnis-titel">Regelcheck</h2>
-          <p class="ergebnis-zusammenfassung" id="ergebnis-zusammenfassung"></p>
-          <ul class="befund-liste" id="liste-fehler"></ul>
-          <ul class="befund-liste" id="liste-hinweise"></ul>
-          <div id="block-unklarheiten" hidden>
-            <h3 class="ergebnis-untertitel">Fragen der KI <span class="muted">(anklicken, um zu antworten)</span></h3>
-            <ul class="befund-liste" id="liste-unklarheiten"></ul>
-          </div>
-          <div id="block-nicht-modelliert" hidden>
-            <h3 class="ergebnis-untertitel">Nicht im Modell, aber erzählt</h3>
-            <ul class="befund-liste" id="liste-nicht-modelliert"></ul>
-          </div>
-        </section>
-
-        <p class="leitsatz">Die KI entwirft, du prüfst und gibst frei.</p>
-        <button class="btn btn-ghost btn-klein btn-danger prozess-loeschen" id="btn-prozess-loeschen" type="button" hidden>Prozess löschen</button>
+        </div>
       </aside>
 
       <section class="editor" aria-label="BPMN-Editor">
         <div class="editor-bar">
-          <div class="mode-toggle" role="group" aria-label="BPMN-Symbolumfang" id="mode-toggle"></div>
+          <div class="editor-links">
+            <div class="panel-auf" id="panel-auf" hidden>
+              <button class="btn btn-secondary btn-icon" id="btn-panel-auf" type="button" title="Linken Bereich ausklappen" aria-label="Linken Bereich ausklappen" aria-controls="panel-erfassen" aria-expanded="false">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16"></path><path d="M14 10l2 2-2 2"></path></svg>
+              </button>
+              <span class="panel-auf-name" id="panel-auf-name"></span>
+            </div>
+            <div class="mode-toggle" role="group" aria-label="BPMN-Symbolumfang" id="mode-toggle"></div>
+          </div>
           <div class="editor-stand">
             <span class="editor-status" id="editor-status"></span>
             <button class="btn btn-secondary btn-klein" id="btn-version" type="button" title="Alle Versionen dieses Prozesses" hidden></button>
@@ -156,26 +195,6 @@
           <span id="version-hinweis-text"></span>
           <button class="btn btn-secondary btn-klein" id="btn-version-wiederherstellen" type="button">Diese Version wiederherstellen</button>
           <button class="btn btn-primary btn-klein" id="btn-version-neueste" type="button">Neueste Version laden</button>
-        </div>
-        <div class="befehl" aria-label="Modell per Anweisung ändern">
-          <div class="befehl-bezug" id="befehl-bezug" hidden>
-            <span class="befehl-bezug-text" id="befehl-bezug-text"></span>
-            <button class="btn btn-ghost btn-icon" id="btn-bezug-weg" type="button" aria-label="Bezug entfernen" title="Bezug entfernen">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
-            </button>
-          </div>
-          <div class="befehl-zeile">
-            <button class="mic-mini" id="btn-befehl-mikro" type="button" aria-pressed="false" title="Änderung einsprechen, zum Ausführen erneut drücken">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0"></path><path d="M12 18v3"></path></svg>
-            </button>
-            <input class="input" id="befehl" type="text" autocomplete="off" maxlength="2000" placeholder="Was soll sich ändern? z. B. „Nach Antrag prüfen kommt noch Rechnung buchen“">
-            <button class="btn btn-primary" id="btn-befehl" type="button">Ändern</button>
-            <button class="btn btn-secondary" id="btn-rueckgaengig" type="button" hidden title="Stand vor der letzten KI-Änderung wiederherstellen">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5"></path><path d="M4 9h11a5 5 0 0 1 0 10h-3"></path></svg>
-              <span class="btn-label">Rückgängig</span>
-            </button>
-          </div>
-          <p class="progress befehl-fortschritt" id="befehl-fortschritt" hidden></p>
         </div>
         <div class="canvas-wrap">
           <div id="canvas" aria-label="BPMN-Arbeitsbereich"></div>

@@ -56,6 +56,11 @@
     befehlFortschritt: $("befehl-fortschritt"),
     befehlBezug: $("befehl-bezug"),
     befehlBezugText: $("befehl-bezug-text"),
+    bezugWeg: $("btn-bezug-weg"),
+    panelZu: $("btn-panel-zu"),
+    panelAuf: $("btn-panel-auf"),
+    panelAufKopf: $("panel-auf"),
+    panelAufName: $("panel-auf-name"),
     rueckgaengig: $("btn-rueckgaengig"),
     blockAenderungen: $("block-aenderungen"),
     listeAenderungen: $("liste-aenderungen"),
@@ -268,6 +273,7 @@
   function setDirty(wert) {
     state.dirty = wert;
     el.editorStatus.textContent = wert ? "Ungespeicherte Änderungen" : (state.prozessId ? "Gespeichert" : "");
+    zeigePanelName();
     zeigeVersion();
     if (wert) modellEntwurfPlanen();
     else modellEntwurfVerwerfen();
@@ -908,7 +914,7 @@
     el.listeUnklar.replaceChildren(...unklarheiten.map((u) => {
       const li = befundElement(u, "frage");
       li.dataset.antworten = "";
-      li.title = "Antworten: per Sprache oder Text in der Zeile über dem Modell";
+      li.title = "Antworten: per Sprache oder Text im Feld „Was soll sich ändern?“ links unten";
       li.addEventListener("click", () => setzeBezugFrage(u));
       return li;
     }));
@@ -929,6 +935,9 @@
     teile.push(`<span class="muted">${modellLabel ? modellLabel.textContent : modell}, ${sekunden} s</span>`);
     el.zusammenfassung.innerHTML = teile.join(" ");
     el.ergebnis.hidden = false;
+    // Das Ergebnis steht unter den Angaben: im linken Feld hinscrollen, die Seite selbst bleibt stehen
+    const inhalt = el.ergebnis.parentElement;
+    inhalt.scrollTop = el.ergebnis.offsetTop - inhalt.offsetTop;
   }
 
   // ---------- Aktionen ----------
@@ -983,10 +992,41 @@
     }
   }
 
+  // ---------- Linkes Feld ein- und ausklappen ----------
+
+  // Eingeklappt steht der Prozessname über dem Modell
+  function zeigePanelName() {
+    const name = el.prozessname.value.trim() || "Neuer Prozess";
+    el.panelAufName.textContent = name;
+    el.panelAufName.title = name;
+  }
+
+  function setzePanelZu(zu) {
+    if (el.appMain.classList.contains("panel-zu") === zu) return;
+    el.appMain.classList.toggle("panel-zu", zu);
+    el.panelAufKopf.hidden = !zu;
+    zeigePanelName();
+    el.panelZu.setAttribute("aria-expanded", String(!zu));
+    el.panelAuf.setAttribute("aria-expanded", String(!zu));
+    if (state.modeler) state.modeler.get("canvas").resized();
+  }
+
+  // Nur der Klick wird gemerkt; klappt die App das Feld selbst auf, bleibt die Wahl erhalten
+  function panelUmschalten(zu) {
+    if (zu && state.sprache && (state.sprache.aktiv || state.sprache.beschaeftigt)) {
+      toast("Bitte zuerst die Aufnahme beenden.", "error");
+      return;
+    }
+    setzePanelZu(zu);
+    speicherSchreiben("pp.panelZu", zu ? "1" : "");
+    (zu ? el.panelAuf : el.panelZu).focus();
+  }
+
   // ---------- Ändern per Sprachbefehl oder Text ----------
 
   function aktualisiereBezug() {
-    let text = "";
+    // Die Zeile steht immer da: Käme und ginge sie beim Auswählen, würde die Oberfläche springen
+    let text = "Bezieht sich auf: ganzes Modell";
     if (state.bezugFrage) {
       text = `Antwort auf: ${state.bezugFrage}`;
     } else if (state.ausgewaehlt) {
@@ -995,7 +1035,7 @@
     }
     el.befehlBezugText.textContent = text;
     el.befehlBezug.title = text;
-    el.befehlBezug.hidden = !text;
+    el.bezugWeg.hidden = !state.bezugFrage && !state.ausgewaehlt;
   }
 
   function setzeBezugFrage(frage) {
@@ -1134,6 +1174,7 @@
       fortschrittEnde();
       kiSperren(false);
       if (rueckfrage) {
+        setzePanelZu(false);
         el.befehlFortschritt.textContent = rueckfrage;
         el.befehlFortschritt.hidden = false;
       }
@@ -1537,6 +1578,8 @@
   async function oeffneZuletzt() {
     const letzte = speicherLesen("pp.prozessId");
     if (letzte && !state.prozessId && !el.leerHinweis.hidden) return ladeProzess(letzte);
+    // Ohne Modell geht es links los, auch wenn das Feld zuletzt eingeklappt war
+    if (!el.leerHinweis.hidden) setzePanelZu(false);
     const felder = state.entwurfFelder;
     state.entwurfFelder = null;
     return zeigeProzessAngaben(felder ? felder.ordnerId || null : undefined);
@@ -1690,6 +1733,7 @@
     speicherSchreiben("pp.prozessId", "");
     el.ergebnis.hidden = true;
     el.leerHinweis.hidden = false;
+    setzePanelZu(false);
     setDirty(false);
     return true;
   }
@@ -1812,7 +1856,7 @@
 
   // ---------- Spracherkennung ----------
 
-  // Eine Spracherkennung, zwei Ziele: die Prozessbeschreibung links oder die Befehlszeile über dem Modell.
+  // Eine Spracherkennung, zwei Ziele: die Prozessbeschreibung links oder das Änderungsfeld darunter.
   // Mit Whisper auf dem Server (spracheServer) die Server-Erkennung, sonst die des Browsers.
   function richteSpracheEin(server) {
     const aufServer = server ? window.PPSprache.server() : null;
@@ -1859,9 +1903,9 @@
         satzEinfuegen(feld, satz, ersetzt);
       }
       if (feld === el.quelltext) {
-        el.quelltext.scrollTop = el.quelltext.scrollHeight;
         angabenGeaendert();
       }
+      feld.scrollTop = feld.scrollHeight;
     };
 
     // Browser-Erkennung: ganze Sätze, eine verbesserte Fassung ersetzt den letzten Satz
@@ -2033,6 +2077,7 @@
     const modellEntwurf = modellEntwurfLesen(null);
     baueModeButtons();
     baueWissenFelder();
+    setzePanelZu(speicherLesen("pp.panelZu") === "1");
     await erstelleModeler(state.mode, LEER_XML);
     setDirty(false);
     entwurfLaden();
@@ -2082,13 +2127,15 @@
     $("btn-element-schliessen").addEventListener("click", () => state.modeler.get("selection").select([]));
     el.befehlAusfuehren.addEventListener("click", befehlAusfuehren);
     el.befehl.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         befehlAusfuehren();
       }
     });
     el.rueckgaengig.addEventListener("click", rueckgaengig);
-    $("btn-bezug-weg").addEventListener("click", bezugEntfernen);
+    el.bezugWeg.addEventListener("click", bezugEntfernen);
+    el.panelZu.addEventListener("click", () => panelUmschalten(true));
+    el.panelAuf.addEventListener("click", () => panelUmschalten(false));
     $("btn-abmelden").addEventListener("click", async () => {
       await api("/api/abmelden", { method: "POST" }).catch(() => {});
       zeigeLogin();
