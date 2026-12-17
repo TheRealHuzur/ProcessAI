@@ -343,6 +343,8 @@ a.btn { text-decoration: none; color: inherit; }
   box-shadow: var(--shadow);
 }
 #canvas .djs-container, #canvas .djs-palette, #canvas .djs-popup, #canvas .djs-context-pad { font-family: "Inter", system-ui, sans-serif; }
+/* Kein Fokusrahmen des Browsers um die ganze Fläche; der Fokus selbst bleibt für die Tastenkürzel */
+#canvas .djs-container svg:focus { outline: none; }
 #canvas .djs-palette { margin-top: 12px; margin-left: 12px; border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-sm); background: #fff; }
 #canvas .djs-palette .entry:hover, #canvas .djs-palette .highlighted-entry { background: rgba(14, 165, 233, 0.08); }
 
