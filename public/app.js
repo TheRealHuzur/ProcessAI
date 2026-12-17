@@ -67,7 +67,14 @@
     dialogVorschlaege: $("dialog-vorschlaege"),
     vorschlagListe: $("vorschlag-liste"),
     vorschlaegeZahl: $("vorschlaege-zahl"),
-    arbeitsbereich: $("arbeitsbereich")
+    arbeitsbereich: $("arbeitsbereich"),
+    btnVersion: $("btn-version"),
+    versionHinweis: $("version-hinweis"),
+    versionHinweisText: $("version-hinweis-text"),
+    versionWiederherstellen: $("btn-version-wiederherstellen"),
+    dialogVersionen: $("dialog-versionen"),
+    versionenListe: $("versionen-liste"),
+    dialogFrage: $("dialog-frage")
   };
 
   const LEER_XML = `<?xml version="1.0" encoding="UTF-8"?>
@@ -104,8 +111,11 @@
     modeler: null,
     mode: "basis",
     prozessId: null,
-    // Gespeicherte Version, für das Deckblatt des Handbuchs
+    // Gespeicherte Version, auf der der Stand im Editor beruht (null: neuer Prozess oder unbekannt)
     version: null,
+    // Neueste Version auf dem Server: { version, erstellt, notiz, quelle }
+    neueste: null,
+    speichert: false,
     letzteErzeugung: null,
     dirty: false,
     markierungen: [],
@@ -183,6 +193,7 @@
     if (!res.ok) {
       const fehler = new Error((daten && daten.fehler) || `Fehler ${res.status}`);
       fehler.status = res.status;
+      fehler.daten = daten;
       throw fehler;
     }
     return daten;
@@ -202,6 +213,29 @@
     } catch {
       /* Browser-Speicher nicht verfügbar */
     }
+  }
+
+  function speicherLoeschen(key) {
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      /* Browser-Speicher nicht verfügbar */
+    }
+  }
+
+  // Rückfrage mit eigenen Knöpfen; der erste ist die Vorauswahl. Esc liefert beiAbbruch.
+  function frage({ titel, text, knoepfe, beiAbbruch }) {
+    return new Promise((resolve) => {
+      const dialog = el.dialogFrage;
+      $("frage-titel").textContent = titel;
+      $("frage-text").textContent = text;
+      $("frage-knoepfe").replaceChildren(...knoepfe.map(({ wert, text: beschriftung }, i) =>
+        knopf(beschriftung, `btn ${i === 0 ? "btn-primary" : "btn-secondary"}`, () => dialog.close(wert))));
+      dialog.returnValue = "";
+      dialog.addEventListener("close", () => resolve(dialog.returnValue || beiAbbruch), { once: true });
+      dialog.showModal();
+      $("frage-knoepfe").firstChild.focus();
+    });
   }
 
   function download(inhalt, typ, dateiname) {
@@ -234,41 +268,75 @@
   function setDirty(wert) {
     state.dirty = wert;
     el.editorStatus.textContent = wert ? "Ungespeicherte Änderungen" : (state.prozessId ? "Gespeichert" : "");
+    zeigeVersion();
     if (wert) modellEntwurfPlanen();
     else modellEntwurfVerwerfen();
   }
 
-  // Ungespeichertes Modell laufend im Browser sichern, damit nach Absturz oder Neuladen nichts verloren geht
+  // Ungespeichertes Modell laufend im Browser sichern, damit nach Absturz oder Neuladen nichts verloren geht.
+  // Jeder Entwurf gehört zu einem Prozess ("neu" ohne gespeicherten Prozess) und merkt sich seine Basisversion.
   let modellSicherung = null;
+
+  function modellEntwurfKey(prozessId) {
+    return `pp.modellEntwurf.${prozessId || "neu"}`;
+  }
+
+  // Angaben links zum Prozess; der Ordner nur, wenn die Auswahl zum offenen Prozess passt
+  function angabenFelder() {
+    return {
+      name: el.prozessname.value,
+      text: el.quelltext.value,
+      kurz: el.prozessKurz.value,
+      ...(state.ordnerGueltig ? { ordnerId: el.prozessOrdner.value || null } : {})
+    };
+  }
 
   function modellEntwurfPlanen() {
     clearTimeout(modellSicherung);
     modellSicherung = setTimeout(async () => {
       if (!state.dirty || !el.leerHinweis.hidden || !state.modeler) return;
+      const prozessId = state.prozessId;
       try {
-        speicherSchreiben("pp.modellEntwurf", JSON.stringify({ xml: await aktuellesXml(), prozessId: state.prozessId, zeit: new Date().toISOString() }));
+        const xml = await aktuellesXml();
+        // Inzwischen gespeichert oder ein anderer Prozess offen
+        if (!state.dirty || prozessId !== state.prozessId) return;
+        speicherSchreiben(modellEntwurfKey(prozessId), JSON.stringify({ xml, basisVersion: state.version, felder: angabenFelder(), zeit: new Date().toISOString() }));
       } catch {
         /* nächster Versuch bei der nächsten Änderung */
       }
     }, 1500);
   }
 
-  function modellEntwurfVerwerfen() {
+  function modellEntwurfVerwerfen(prozessId = state.prozessId) {
     clearTimeout(modellSicherung);
-    try {
-      window.localStorage.removeItem("pp.modellEntwurf");
-    } catch {
-      /* Browser-Speicher nicht verfügbar */
-    }
+    speicherLoeschen(modellEntwurfKey(prozessId));
   }
 
-  function modellEntwurfLesen() {
+  function modellEntwurfLesen(prozessId) {
     try {
-      const entwurf = JSON.parse(speicherLesen("pp.modellEntwurf") || "null");
+      const entwurf = JSON.parse(speicherLesen(modellEntwurfKey(prozessId)) || "null");
       return entwurf && entwurf.xml ? entwurf : null;
     } catch {
       return null;
     }
+  }
+
+  // Früher gab es nur einen Entwurf für alles, ohne Basisversion. Er zieht einmalig zu seinem Prozess um;
+  // weil die Basis unbekannt ist, fragt das Öffnen dann nach.
+  function uebernimmAltenEntwurf() {
+    const alt = speicherLesen("pp.modellEntwurf");
+    if (!alt) return;
+    try {
+      const { xml, prozessId, zeit } = JSON.parse(alt);
+      if (xml && !modellEntwurfLesen(prozessId)) {
+        const felder = JSON.parse(speicherLesen("pp.entwurf") || "null") || {};
+        speicherSchreiben(modellEntwurfKey(prozessId), JSON.stringify({ xml, basisVersion: null, felder, zeit }));
+        if (!modellEntwurfLesen(prozessId)) return;
+      }
+    } catch {
+      /* nicht lesbar */
+    }
+    speicherLoeschen("pp.modellEntwurf");
   }
 
   // Zeitbasierte Fortschrittsanzeige für KI-Aufrufe; gibt eine Funktion zum Beenden zurück
@@ -703,7 +771,7 @@
       if (ergebnis.version) {
         toast(`In die Arbeitshilfe übernommen, Version ${ergebnis.version}.`, "ok");
         if (imEditor) {
-          await ladeProzess(k.prozess_id, { felderBehalten: true, still: true });
+          await ladeProzess(k.prozess_id, { still: true });
           springeZu(k.element_id);
         }
       } else {
@@ -1073,10 +1141,14 @@
   }
 
   async function speichern() {
+    if (state.speichert) return;
+    state.speichert = true;
     try {
       const bpmnXml = await aktuellesXml();
       const body = {
         prozessId: state.prozessId,
+        // Liegt auf dem Server eine neuere Version, speichert er nicht, sondern meldet sie (409)
+        basisVersion: state.version,
         name: el.prozessname.value.trim() || "Neuer Prozess",
         beschreibung: el.prozessKurz.value,
         // Konnte die Ordnerauswahl nicht laden, bleibt der Ordner auf dem Server, wie er ist
@@ -1087,11 +1159,14 @@
         notiz: state.befehle.length ? `Geändert per Anweisung: ${state.befehle.join(" | ")}` : "",
         ...(state.letzteErzeugung || {})
       };
-      const ergebnis = await api("/api/prozesse", { method: "POST", body });
+      const ergebnis = await sendeVersion(body);
+      if (!ergebnis) return;
       // Ein neuer Prozess landet im aktiven Arbeitsbereich
       if (!state.prozessId || state.prozessId !== ergebnis.id) state.prozessBereich = state.bereich;
+      modellEntwurfVerwerfen();
       state.prozessId = ergebnis.id;
       state.version = ergebnis.version;
+      state.neueste = { version: ergebnis.version };
       state.letzteErzeugung = null;
       state.befehle = [];
       speicherSchreiben("pp.prozessId", ergebnis.id);
@@ -1101,44 +1176,245 @@
       await ladeKommentare();
     } catch (error) {
       if (error.status !== 401) toast(`Speichern fehlgeschlagen: ${error.message}`, "error");
+    } finally {
+      state.speichert = false;
     }
   }
 
-  async function ladeProzess(id, { felderBehalten = false, still = false } = {}) {
+  // Speichert; liegt auf dem Server eine neuere Version, erst nach Rückfrage. null: nicht gespeichert
+  async function sendeVersion(body) {
+    for (;;) {
+      try {
+        return await api("/api/prozesse", { method: "POST", body });
+      } catch (error) {
+        const neueste = error.status === 409 && error.daten && error.daten.neueste;
+        if (!neueste) throw error;
+        state.neueste = neueste;
+        zeigeVersion();
+        const antwort = await frage({
+          titel: "Auf dem Server liegt eine neuere Version",
+          text: `${versionsSatz(neueste)}\n\n${basisSatz("Dein Stand", state.version)} Wenn du trotzdem speicherst, wird er zur neuesten Version. Version ${neueste.version} bleibt in der Versionsliste.`,
+          knoepfe: [{ wert: "abbrechen", text: "Nicht speichern" }, { wert: "speichern", text: "Trotzdem speichern" }],
+          beiAbbruch: "abbrechen"
+        });
+        if (antwort !== "speichern") return null;
+        // Kommt bis dahin noch eine Version dazu, fragt der nächste Durchlauf wieder
+        body = { ...body, basisVersion: neueste.version };
+      }
+    }
+  }
+
+  // Öffnet einen Prozess immer mit der neuesten Version vom Server. Ein Entwurf im Browser kommt nur ohne Rückfrage
+  // zurück, wenn er auf ihr beruht. version: eine ältere Version ansehen; ohneEntwurf: Entwurf verwerfen.
+  async function ladeProzess(id, { still = false, version = null, ohneEntwurf = false } = {}) {
+    let entwurf = version || ohneEntwurf ? null : modellEntwurfLesen(id);
     try {
       const prozess = await api(`/api/prozesse/${encodeURIComponent(id)}`);
       if (!prozess.aktuell) throw new Error("Keine Version vorhanden.");
+      const [neueste] = prozess.versionen;
+      const stand = version && version !== neueste.version
+        ? await api(`/api/prozesse/${encodeURIComponent(id)}/versionen/${version}`)
+        : prozess.aktuell;
       // bpmn-js braucht eine sichtbare Fläche, sonst scheitert das Einpassen beim Import
       zeigeEditor();
-      await importiere(prozess.aktuell.bpmn_xml);
+      if (entwurf && entwurf.basisVersion !== neueste.version && !(await entwurfBehalten(neueste, entwurf))) entwurf = null;
+      const vorher = state.prozessId;
+      clearTimeout(modellSicherung);
+      if (entwurf) {
+        try {
+          await importiere(entwurf.xml);
+        } catch (error) {
+          console.error(error);
+          toast("Der Entwurf im Browser ist beschädigt. Geladen ist die neueste Version.", "error");
+          entwurf = null;
+        }
+      }
+      if (!entwurf) await importiere(stand.bpmn_xml);
       verbergeLeerHinweis();
       verlaufLeeren();
-      state.fragen = fragenAusKiJson(prozess.aktuell.ki_json);
+      // Der Entwurf des bisherigen Prozesses ist nach der Rückfrage beim Öffnen aufgegeben
+      if (state.dirty && vorher !== prozess.id) modellEntwurfVerwerfen(vorher);
+      const felder = entwurf ? entwurf.felder || {} : {};
+      const veraltet = entwurf && entwurf.basisVersion !== neueste.version;
+      state.fragen = fragenAusKiJson(veraltet ? null : stand.ki_json);
       state.prozessId = prozess.id;
-      state.version = prozess.aktuell.version;
+      state.version = entwurf ? entwurf.basisVersion || null : stand.version;
+      state.neueste = neueste;
       state.letzteErzeugung = null;
-      // Beim Start gelten Name, Texte und Ordner aus der Sicherung im Browser, sofern sie dort stehen
-      const entwurf = felderBehalten ? state.entwurfFelder || {} : null;
-      if (!felderBehalten) {
-        el.prozessname.value = prozess.name;
-        el.quelltext.value = prozess.aktuell.quelltext || "";
-      }
-      el.prozessKurz.value = entwurf && "kurz" in entwurf ? entwurf.kurz : prozess.beschreibung || "";
+      state.entwurfFelder = null;
+      el.prozessname.value = "name" in felder ? felder.name : prozess.name;
+      el.quelltext.value = "text" in felder ? felder.text : stand.quelltext || "";
+      el.prozessKurz.value = "kurz" in felder ? felder.kurz : prozess.beschreibung || "";
       aktualisiereZaehler();
-      entwurfSichern();
       speicherSchreiben("pp.prozessId", prozess.id);
       state.prozessBereich = prozess.arbeitsbereich_id || null;
       // Ein Prozess aus einem anderen Bereich (Chat-Link, letzte Sitzung) macht seinen Bereich zum aktiven
       if (prozess.arbeitsbereich_id && prozess.arbeitsbereich_id !== state.bereich) waehleBereich(prozess.arbeitsbereich_id);
-      await zeigeProzessAngaben(entwurf && "ordnerId" in entwurf ? entwurf.ordnerId : prozess.ordner_id);
-      state.entwurfFelder = null;
+      await zeigeProzessAngaben("ordnerId" in felder ? felder.ordnerId : prozess.ordner_id);
+      entwurfSichern();
       el.ergebnis.hidden = true;
-      setDirty(false);
+      setDirty(Boolean(entwurf));
       await ladeKommentare();
-      if (!still) toast(`"${prozess.name}" geladen (Version ${prozess.aktuell.version}).`);
+      if (entwurf) toast(`Dein ungespeicherter Entwurf zu „${prozess.name}“ ist wieder da.`, "ok");
+      else if (!still) toast(`"${prozess.name}" geladen (Version ${stand.version}).`);
     } catch (error) {
+      if (error.status === 404 && !version) return prozessFehlt(id, entwurf);
       if (error.status !== 401) toast(`Laden fehlgeschlagen: ${error.message}`, "error");
     }
+  }
+
+  // Der Prozess ist auf dem Server gelöscht: ein Entwurf dazu wird zum neuen Prozess, statt verloren zu gehen
+  async function prozessFehlt(id, entwurf) {
+    if (speicherLesen("pp.prozessId") === id) speicherSchreiben("pp.prozessId", "");
+    if (!entwurf || state.dirty || !(await neu())) {
+      toast("Laden fehlgeschlagen: Prozess nicht gefunden.", "error");
+      return;
+    }
+    await importiere(entwurf.xml);
+    verbergeLeerHinweis();
+    uebernimmFelder(entwurf.felder || {});
+    speicherSchreiben(modellEntwurfKey(null), JSON.stringify({ ...entwurf, basisVersion: null }));
+    speicherLoeschen(modellEntwurfKey(id));
+    setDirty(true);
+    toast("Den Prozess gibt es auf dem Server nicht mehr. Dein Entwurf ist noch da; beim Speichern entsteht ein neuer Prozess.");
+  }
+
+  // Öffnen aus Register, Chat oder Link; auch für den schon offenen Prozess gilt die neueste Version
+  async function oeffneProzess(id) {
+    if (id === state.prozessId && state.dirty) {
+      zeigeEditor();
+      await pruefeNeueste();
+      if (id !== state.prozessId || state.version === state.neueste.version) return;
+      if (!(await entwurfBehalten(state.neueste, { basisVersion: state.version }))) await ladeProzess(id, { ohneEntwurf: true });
+      return;
+    }
+    if (state.dirty && !window.confirm("Ungespeicherte Änderungen gehen verloren. Trotzdem öffnen?")) return;
+    await ladeProzess(id);
+  }
+
+  // ---------- Versionen ----------
+
+  function versionsSatz(v) {
+    return `Version ${v.version}`
+      + (v.erstellt ? ` vom ${datum(v.erstellt)}` : "")
+      + (v.quelle ? `, Quelle: ${v.quelle}` : "")
+      + (v.notiz ? `\n„${v.notiz}“` : "");
+  }
+
+  function basisSatz(was, version) {
+    return version ? `${was} beruht auf Version ${version}.` : `Bei ${was === "Dein Stand" ? "deinem Stand" : "deinem Entwurf"} ist nicht bekannt, auf welcher Version er beruht.`;
+  }
+
+  // Rückfrage, wenn der Server eine neuere Version hat als der Entwurf; Esc behält ihn, damit nichts verloren geht
+  async function entwurfBehalten(neueste, { basisVersion, zeit }) {
+    const antwort = await frage({
+      titel: "Es gibt eine neuere Version",
+      text: `Auf dem Server liegt ${versionsSatz(neueste)}\n\nIm Browser liegt noch dein ungespeicherter Entwurf${zeit ? ` vom ${datum(zeit)}` : ""}. ${basisSatz("Er", basisVersion)} Lädst du die neueste Version, wird der Entwurf verworfen.`,
+      knoepfe: [{ wert: "neueste", text: "Neueste Version laden" }, { wert: "entwurf", text: "Meinen Entwurf behalten" }],
+      beiAbbruch: "entwurf"
+    });
+    return antwort === "entwurf";
+  }
+
+  // Versionsnummer über dem Modell und Hinweis, wenn der Stand nicht der neueste ist
+  function zeigeVersion() {
+    const offen = Boolean(state.prozessId && state.neueste);
+    const neueste = offen ? state.neueste.version : null;
+    const aktuell = state.version === neueste;
+    el.btnVersion.hidden = !offen;
+    el.versionHinweis.hidden = !offen || aktuell;
+    if (!offen) return;
+    el.btnVersion.toggleAttribute("data-veraltet", !aktuell);
+    el.btnVersion.textContent = aktuell
+      ? `Version ${neueste} (neueste)`
+      : `${state.version ? `Version ${state.version}` : "Version unbekannt"} (neueste: ${neueste})`;
+    if (aktuell) return;
+    el.versionHinweisText.textContent = state.dirty
+      ? `${basisSatz("Dein Entwurf", state.version)} Auf dem Server liegt Version ${neueste}.`
+      : `Du siehst Version ${state.version}. Die neueste ist Version ${neueste}.`;
+    el.versionWiederherstellen.hidden = state.dirty || !state.version;
+  }
+
+  // Fragt den Server nach der Versionsliste, damit die Anzeige stimmt, wenn inzwischen jemand anderes gespeichert hat
+  async function pruefeNeueste() {
+    const id = state.prozessId;
+    if (!id) return [];
+    try {
+      const liste = await api(`/api/prozesse/${encodeURIComponent(id)}/versionen`);
+      if (id === state.prozessId && liste.length && liste[0].version >= state.neueste.version) {
+        state.neueste = liste[0];
+        zeigeVersion();
+      }
+      return liste;
+    } catch (error) {
+      if (error.status !== 401) console.warn("Versionen nicht geladen", error);
+      return null;
+    }
+  }
+
+  async function zeigeVersionen() {
+    if (!state.prozessId) return;
+    const liste = await pruefeNeueste();
+    if (!liste) {
+      toast("Die Versionen konnten nicht geladen werden.", "error");
+      return;
+    }
+    el.versionenListe.replaceChildren(...liste.map(versionsEintrag));
+    if (!el.dialogVersionen.open) el.dialogVersionen.showModal();
+  }
+
+  function versionsEintrag(v) {
+    const neueste = v.version === state.neueste.version;
+    const offen = v.version === state.version;
+    const li = document.createElement("li");
+    li.className = "version-eintrag";
+    if (offen) li.setAttribute("aria-current", "true");
+    const angaben = document.createElement("div");
+    angaben.className = "version-angaben";
+    const titel = document.createElement("strong");
+    titel.textContent = `Version ${v.version}${neueste ? " (neueste)" : ""}`;
+    const meta = document.createElement("p");
+    meta.className = "muted klein";
+    meta.textContent = `${datum(v.erstellt)}, ${v.quelle}${offen ? (state.dirty ? ", Grundlage deines Entwurfs" : ", gerade geöffnet") : ""}`;
+    angaben.append(titel, meta);
+    if (v.notiz) {
+      const notiz = document.createElement("p");
+      notiz.textContent = v.notiz;
+      angaben.append(notiz);
+    }
+    const knoepfe = document.createElement("div");
+    knoepfe.className = "version-knoepfe";
+    if (!offen || state.dirty) knoepfe.append(knopf("Ansehen", "btn btn-secondary btn-klein", () => versionAnsehen(v.version)));
+    if (!neueste) knoepfe.append(knopf("Wiederherstellen", "btn btn-secondary btn-klein", () => versionWiederherstellen(v.version)));
+    li.append(angaben, knoepfe);
+    return li;
+  }
+
+  function entwurfAufgeben() {
+    return !state.dirty || window.confirm("Deine ungespeicherten Änderungen gehen verloren. Weiter?");
+  }
+
+  async function versionAnsehen(version) {
+    if (!entwurfAufgeben()) return;
+    el.dialogVersionen.close();
+    await ladeProzess(state.prozessId, { version, ohneEntwurf: true });
+  }
+
+  async function versionWiederherstellen(version) {
+    if (!entwurfAufgeben()) return;
+    const id = state.prozessId;
+    try {
+      const neu = await api(`/api/prozesse/${encodeURIComponent(id)}/versionen/${version}/wiederherstellen`, { method: "POST" });
+      el.dialogVersionen.close();
+      await ladeProzess(id, { still: true, ohneEntwurf: true });
+      toast(`Version ${version} ist wiederhergestellt und jetzt Version ${neu.version}.`, "ok");
+    } catch (error) {
+      if (error.status !== 401) toast(`Wiederherstellen fehlgeschlagen: ${error.message}`, "error");
+    }
+  }
+
+  async function neuesteLaden() {
+    if (entwurfAufgeben()) await ladeProzess(state.prozessId, { ohneEntwurf: true });
   }
 
   // Offene Fragen der KI aus der gespeicherten Version, damit sie bei Änderungen erhalten bleiben
@@ -1257,24 +1533,13 @@
     state.ordnerGueltig = geladen;
   }
 
-  // Ohne geladenen Prozess (neu oder Modell aus der Sicherung im Browser): Angaben zum Prozess wiederherstellen
-  async function stelleAngabenWiederHer() {
-    const entwurf = state.entwurfFelder || {};
+  // Nach der Anmeldung: den zuletzt offenen Prozess laden, außer im Editor ist schon etwas offen
+  async function oeffneZuletzt() {
+    const letzte = speicherLesen("pp.prozessId");
+    if (letzte && !state.prozessId && !el.leerHinweis.hidden) return ladeProzess(letzte);
+    const felder = state.entwurfFelder;
     state.entwurfFelder = null;
-    if (state.prozessId) {
-      try {
-        const prozess = await api(`/api/prozesse/${encodeURIComponent(state.prozessId)}`);
-        state.prozessBereich = prozess.arbeitsbereich_id || null;
-        if (!("kurz" in entwurf)) el.prozessKurz.value = prozess.beschreibung || "";
-        aktualisiereZaehler();
-        return zeigeProzessAngaben("ordnerId" in entwurf ? entwurf.ordnerId : prozess.ordner_id);
-      } catch (error) {
-        if (error.status === 401) return undefined;
-        // Den Prozess gibt es nicht mehr: beim Speichern entsteht ein neuer im aktiven Bereich
-        state.prozessBereich = null;
-      }
-    }
-    return zeigeProzessAngaben("ordnerId" in entwurf ? entwurf.ordnerId : null);
+    return zeigeProzessAngaben(felder ? felder.ordnerId || null : undefined);
   }
 
   // Verschiebt den offenen Prozess sofort in einen anderen Arbeitsbereich, ohne neue Version; dort oberste Ebene
@@ -1399,12 +1664,7 @@
     if (!treffer) return false;
     const id = decodeURIComponent(treffer[1]);
     window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    if (id === state.prozessId) {
-      zeigeEditor();
-      return true;
-    }
-    if (state.dirty && !window.confirm("Ungespeicherte Änderungen gehen verloren. Trotzdem öffnen?")) return true;
-    await ladeProzess(id);
+    await oeffneProzess(id);
     return true;
   }
 
@@ -1414,7 +1674,10 @@
     zeigeEditor();
     await importiere(LEER_XML);
     verlaufLeeren();
+    if (state.dirty || ohneRueckfrage) modellEntwurfVerwerfen();
     state.prozessId = null;
+    state.version = null;
+    state.neueste = null;
     state.prozessBereich = null;
     state.letzteErzeugung = null;
     ladeKommentare();
@@ -1446,7 +1709,10 @@
         await importiere(String(reader.result || ""));
         verbergeLeerHinweis();
         verlaufLeeren();
+        if (state.dirty) modellEntwurfVerwerfen();
         state.prozessId = null;
+        state.version = null;
+        state.neueste = null;
         state.prozessBereich = null;
         state.letzteErzeugung = null;
         ladeKommentare();
@@ -1517,25 +1783,28 @@
     el.kurzZaehler.textContent = k ? `(${k} von 300)` : "";
   }
 
-  const entwurfSichern = debounce(() => {
-    speicherSchreiben("pp.entwurf", JSON.stringify({
-      name: el.prozessname.value,
-      text: el.quelltext.value,
-      kurz: el.prozessKurz.value,
-      ...(state.ordnerGueltig ? { ordnerId: el.prozessOrdner.value || null } : {})
-    }));
-  }, 400);
+  // Angaben ohne Modell (neuer Prozess); für einen gespeicherten Prozess stehen sie in seinem Entwurf
+  const entwurfSichern = debounce(() => speicherSchreiben("pp.entwurf", JSON.stringify(angabenFelder())), 400);
+
+  // Name oder Beschreibung geändert: bei einem gespeicherten Prozess ist das eine ungespeicherte Änderung
+  function angabenGeaendert() {
+    aktualisiereZaehler();
+    entwurfSichern();
+    if (state.prozessId) setDirty(true);
+  }
+
+  function uebernimmFelder(felder) {
+    el.prozessname.value = felder.name || "";
+    el.quelltext.value = felder.text || "";
+    el.prozessKurz.value = felder.kurz || "";
+    state.entwurfFelder = felder;
+    aktualisiereZaehler();
+  }
 
   function entwurfLaden() {
-    const roh = speicherLesen("pp.entwurf");
-    if (!roh) return;
     try {
-      const entwurf = JSON.parse(roh);
-      el.prozessname.value = entwurf.name || "";
-      el.quelltext.value = entwurf.text || "";
-      if ("kurz" in entwurf) el.prozessKurz.value = entwurf.kurz || "";
-      state.entwurfFelder = entwurf;
-      aktualisiereZaehler();
+      const felder = JSON.parse(speicherLesen("pp.entwurf") || "null");
+      if (felder) uebernimmFelder(felder);
     } catch {
       /* ignorieren */
     }
@@ -1591,8 +1860,7 @@
       }
       if (feld === el.quelltext) {
         el.quelltext.scrollTop = el.quelltext.scrollHeight;
-        aktualisiereZaehler();
-        entwurfSichern();
+        angabenGeaendert();
       }
     };
 
@@ -1709,7 +1977,7 @@
       el.dialogLogin.close();
       if (await nachAnmeldung(anmeldung.konto)) return;
       if (await oeffneAusAdresse() || await oeffneAusHash()) return;
-      await stelleAngabenWiederHer();
+      await oeffneZuletzt();
     } catch (error) {
       el.loginFehler.textContent = error.message;
       el.loginFehler.hidden = false;
@@ -1749,10 +2017,7 @@
     adresse.delete("prozess");
     adresse.delete("element");
     window.history.replaceState(null, "", window.location.pathname);
-    if (id !== state.prozessId || !state.dirty) {
-      if (state.dirty && !window.confirm("Im Editor gibt es ungespeicherte Änderungen. Trotzdem den Prozess aus dem Chat öffnen?")) return true;
-      await ladeProzess(id);
-    }
+    await oeffneProzess(id);
     if (elementId && id === state.prozessId) springeZu(elementId);
     return true;
   }
@@ -1762,8 +2027,10 @@
   async function start() {
     // Links aus dem Chat öffnen dieses Fenster statt eines zweiten Editors
     if (!window.name) window.name = "prozesspilot";
-    // Vor dem ersten Import lesen, der Import selbst setzt den Änderungsstatus zurück
-    const modellEntwurf = modellEntwurfLesen();
+    // Entwürfe zu gespeicherten Prozessen liest erst ladeProzess, nach dem Vergleich mit dem Server.
+    // Hier nur der Entwurf eines neuen Prozesses; vor dem ersten setDirty(false) lesen, das ihn sonst verwirft
+    uebernimmAltenEntwurf();
+    const modellEntwurf = modellEntwurfLesen(null);
     baueModeButtons();
     baueWissenFelder();
     await erstelleModeler(state.mode, LEER_XML);
@@ -1773,9 +2040,9 @@
       try {
         await importiere(modellEntwurf.xml);
         verbergeLeerHinweis();
-        state.prozessId = modellEntwurf.prozessId || null;
+        uebernimmFelder(modellEntwurf.felder || {});
         setDirty(true);
-        toast("Ungespeichertes Modell aus der letzten Sitzung wiederhergestellt.", "ok");
+        toast("Ungespeichertes Modell eines neuen Prozesses wiederhergestellt.", "ok");
       } catch (error) {
         console.error(error);
         await importiere(LEER_XML);
@@ -1804,6 +2071,12 @@
     $("btn-handbuch").addEventListener("click", exportHandbuch);
     $("btn-vorschlaege").addEventListener("click", zeigeVorschlaege);
     $("btn-kommentar").addEventListener("click", kommentarAbschicken);
+    el.btnVersion.addEventListener("click", zeigeVersionen);
+    el.versionWiederherstellen.addEventListener("click", () => versionWiederherstellen(state.version));
+    $("btn-version-neueste").addEventListener("click", neuesteLaden);
+    el.dialogVersionen.querySelector("[data-close]").addEventListener("click", () => el.dialogVersionen.close());
+    // Zurück im Fenster: hat inzwischen jemand anderes gespeichert, etwa Claude über MCP?
+    window.addEventListener("focus", pruefeNeueste);
     el.dialogVorschlaege.querySelector("[data-close]").addEventListener("click", () => el.dialogVorschlaege.close());
     $("btn-selbst-zeichnen").addEventListener("click", verbergeLeerHinweis);
     $("btn-element-schliessen").addEventListener("click", () => state.modeler.get("selection").select([]));
@@ -1837,11 +2110,8 @@
     $("btn-bereich-umbenennen").addEventListener("click", bereichUmbenennen);
     el.elementName.addEventListener("input", uebernehmeName);
     el.elementBeschreibung.addEventListener("input", uebernehmeBeschreibung);
-    el.quelltext.addEventListener("input", () => {
-      aktualisiereZaehler();
-      entwurfSichern();
-    });
-    el.prozessname.addEventListener("input", entwurfSichern);
+    el.quelltext.addEventListener("input", angabenGeaendert);
+    el.prozessname.addEventListener("input", angabenGeaendert);
     el.modell.addEventListener("change", () => speicherSchreiben("pp.modell", el.modell.value));
 
     document.addEventListener("keydown", (event) => {
@@ -1878,9 +2148,7 @@
       if (await nachAnmeldung(sitzung.konto)) return;
       if (await oeffneAusAdresse()) return;
       if (await oeffneAusHash()) return;
-      const letzte = speicherLesen("pp.prozessId");
-      if (letzte && !modellEntwurf) await ladeProzess(letzte, { felderBehalten: Boolean(speicherLesen("pp.entwurf")) });
-      else await stelleAngabenWiederHer();
+      await oeffneZuletzt();
     } catch (error) {
       if (error.status !== 401) toast(error.message, "error");
     }

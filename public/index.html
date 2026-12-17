@@ -147,7 +147,15 @@
       <section class="editor" aria-label="BPMN-Editor">
         <div class="editor-bar">
           <div class="mode-toggle" role="group" aria-label="BPMN-Symbolumfang" id="mode-toggle"></div>
-          <span class="editor-status" id="editor-status"></span>
+          <div class="editor-stand">
+            <span class="editor-status" id="editor-status"></span>
+            <button class="btn btn-secondary btn-klein" id="btn-version" type="button" title="Alle Versionen dieses Prozesses" hidden></button>
+          </div>
+        </div>
+        <div class="version-hinweis" id="version-hinweis" role="status" hidden>
+          <span id="version-hinweis-text"></span>
+          <button class="btn btn-secondary btn-klein" id="btn-version-wiederherstellen" type="button">Diese Version wiederherstellen</button>
+          <button class="btn btn-primary btn-klein" id="btn-version-neueste" type="button">Neueste Version laden</button>
         </div>
         <div class="befehl" aria-label="Modell per Anweisung ändern">
           <div class="befehl-bezug" id="befehl-bezug" hidden>
@@ -241,6 +249,23 @@
     </div>
     <p class="muted klein dialog-erklaerung">Übernehmen hängt eine Ergänzung an die Arbeitshilfe des Schritts an und speichert eine neue Version. Den Text kannst du vorher anpassen. Wer was prüft, regelt später das Rollenkonzept.</p>
     <ul class="vorschlag-liste" id="vorschlag-liste"></ul>
+  </dialog>
+
+  <dialog class="dialog dialog-breit" id="dialog-versionen" aria-labelledby="versionen-titel">
+    <div class="dialog-kopf">
+      <h2 id="versionen-titel">Versionen</h2>
+      <button class="btn btn-ghost btn-icon" type="button" data-close aria-label="Schließen">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+      </button>
+    </div>
+    <p class="muted klein dialog-erklaerung">Wiederherstellen speichert den alten Stand als neue Version. Es geht nichts verloren.</p>
+    <ul class="versionen-liste" id="versionen-liste"></ul>
+  </dialog>
+
+  <dialog class="dialog" id="dialog-frage" aria-labelledby="frage-titel" aria-describedby="frage-text">
+    <div class="dialog-kopf"><h2 id="frage-titel"></h2></div>
+    <p class="frage-text" id="frage-text"></p>
+    <div class="frage-knoepfe" id="frage-knoepfe"></div>
   </dialog>
 
   <dialog class="dialog dialog-login" id="dialog-login">

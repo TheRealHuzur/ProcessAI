@@ -307,6 +307,19 @@ a.btn { text-decoration: none; color: inherit; }
 .mode-toggle { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 .mode-toggle .btn.is-active { background: var(--sky); color: #fff; }
 .editor-status { font-size: 12px; color: var(--text-muted); }
+.editor-stand { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#btn-version[data-veraltet] { background: var(--orange-bg); border-color: currentColor; color: var(--orange); }
+.version-hinweis { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; border-radius: 10px; background: var(--orange-bg); color: #7c2d12; font-size: 13px; }
+.version-hinweis[hidden] { display: none; }
+.version-hinweis > span { flex: 1 1 240px; }
+.versionen-liste { list-style: none; margin: 0; padding: 0; max-height: 65vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.version-eintrag { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.version-eintrag[aria-current] { border-color: var(--sky); }
+.version-angaben { flex: 1 1 300px; min-width: 0; overflow-wrap: anywhere; }
+.version-angaben p { margin: 2px 0 0; }
+.version-knoepfe, .frage-knoepfe { display: flex; gap: 6px; flex-wrap: wrap; }
+.frage-knoepfe { margin-top: 16px; }
+.frage-text { margin: 0; line-height: 1.5; white-space: pre-line; }
 .canvas-wrap { position: relative; flex: 1; min-height: 0; }
 
 #canvas {

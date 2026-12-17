@@ -61,6 +61,10 @@ Prozessregister wie im Portal-Modul Modellierung, aber je Arbeitsbereich: frei b
 | notiz | TEXT | optional |
 | erstellt | TEXT | ISO-Zeitstempel |
 
+Die Quelle einer Version (Oberfläche, KI-Modell, Claude über MCP) hat keine eigene Spalte, `server/versionen.js` leitet sie aus `notiz` und `ki_modell` ab: Die Oberfläche schreibt nur feste Notizformen, jede andere Notiz kommt über MCP. Wiederherstellen legt den alten Stand als neue Version an.
+
+Beim Speichern schickt der Editor `basisVersion` mit (Version, auf der er arbeitet). Ist sie nicht die neueste, antwortet `POST /api/prozesse` mit 409 und `neueste`, ohne zu speichern; nach der Rückfrage kommt die neueste Version als Basis. Ohne `basisVersion` wird nicht geprüft. Entwürfe liegen nur im Browser (`pp.modellEntwurf.<prozess-id>`), jeweils mit ihrer `basisVersion`.
+
 ### Weitere Angaben am Schritt (im BPMN-XML)
 
 Namensraum `pp` = `https://prozesspilot.wissen-und-werkzeug.de/schema/wissen`, Beschreibung in `kern/modellierung/wissen.js` (gilt für Editor und Server).

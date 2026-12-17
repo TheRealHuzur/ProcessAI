@@ -14,6 +14,7 @@ import { PPWissen } from "./wissen.js";
 import { leseModellAusXml, neuesModdle } from "./modell-lesen.js";
 import { LeitstandFehler, FREIE_ARTEN, WARTE_ERGEBNISSE, STAENDE } from "./leitstand.js";
 import { OrdnerFehler, ordnerNameAus, kurzbeschreibungAus, bereichsName, MAX_BEREICH_NAME, MAX_ORDNER_TIEFE, MAX_KURZBESCHREIBUNG, STANDARD_BEREICH } from "./db.js";
+import { stelleVersionWiederHer } from "./versionen.js";
 
 const PROTOKOLLE = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const QUELLE = "claude-desktop";
@@ -717,17 +718,8 @@ ${systemPrompt()}`
       run: async (args) => {
         const version = versionsNummer(args.version);
         if (!version) throw new WerkzeugFehler("Bitte die Versionsnummer angeben.");
-        const { prozess, stand } = ladeStand(db, args.prozess_id, version);
-        const gespeichert = db.speichereVersion({
-          prozessId: prozess.id,
-          name: prozess.name,
-          bpmnXml: stand.bpmn_xml,
-          quelltext: stand.quelltext,
-          kiModell: stand.ki_modell,
-          kiJson: stand.ki_json,
-          pruefungJson: stand.pruefung_json,
-          notiz: `Version ${version} wiederhergestellt über Claude Desktop`
-        });
+        const { prozess } = ladeStand(db, args.prozess_id, version);
+        const gespeichert = stelleVersionWiederHer(db, prozess.id, version, { zusatz: " über Claude Desktop" });
         return { prozess_id: gespeichert.id, version: gespeichert.version, wiederhergestellt: version };
       }
     },

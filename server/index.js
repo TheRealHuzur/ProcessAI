@@ -11,6 +11,7 @@ import { verschrifte, SpracheFehler } from "./sprache.js";
 import { mcpRouter } from "./mcp.js";
 import { leitstandRouter, fristenRouter } from "./leitstand-api.js";
 import { beantworteFrage, ChatFehler, MAX_FRAGE } from "./chat.js";
+import { versionsListe, stelleVersionWiederHer } from "./versionen.js";
 import { neuerKommentar, entscheide, KommentarFehler } from "./kommentare.js";
 
 export function erstelleApp({ db, llm, sprache = verschrifte } = {}) {
@@ -223,7 +224,26 @@ export function erstelleApp({ db, llm, sprache = verschrifte } = {}) {
   app.get("/api/prozesse/:id", (req, res) => {
     const prozess = db.holeProzess(req.params.id);
     if (!prozess) return res.status(404).json({ fehler: "Prozess nicht gefunden." });
-    return res.json(prozess);
+    return res.json({ ...prozess, versionen: versionsListe(prozess) });
+  });
+
+  // Versionen: Liste (neueste zuerst), einzelner Stand, Wiederherstellen als neue Version
+  app.get("/api/prozesse/:id/versionen", (req, res) => {
+    const prozess = db.holeProzess(req.params.id);
+    if (!prozess) return res.status(404).json({ fehler: "Prozess nicht gefunden." });
+    return res.json(versionsListe(prozess));
+  });
+
+  app.get("/api/prozesse/:id/versionen/:version", (req, res) => {
+    const stand = db.holeVersion(req.params.id, Number(req.params.version));
+    if (!stand) return res.status(404).json({ fehler: "Version nicht gefunden." });
+    return res.json(stand);
+  });
+
+  app.post("/api/prozesse/:id/versionen/:version/wiederherstellen", (req, res) => {
+    const gespeichert = stelleVersionWiederHer(db, req.params.id, Number(req.params.version));
+    if (!gespeichert) return res.status(404).json({ fehler: "Version nicht gefunden." });
+    return res.json(gespeichert);
   });
 
   app.post("/api/prozesse", (req, res) => {
@@ -235,6 +255,13 @@ export function erstelleApp({ db, llm, sprache = verschrifte } = {}) {
     const arbeitsbereichId = body.arbeitsbereichId ? String(body.arbeitsbereichId) : null;
     if (arbeitsbereichId && !db.holeArbeitsbereich(arbeitsbereichId)) {
       return res.status(400).json({ fehler: "Den gewählten Arbeitsbereich gibt es nicht mehr. Bitte neu wählen." });
+    }
+    // basisVersion: Version, auf der der Stand im Editor beruht (null = unbekannt). Gibt es eine neuere, wird nicht
+    // gespeichert; wer trotzdem speichern will, schickt die gemeldete neueste Version als Basis.
+    const vorhanden = "basisVersion" in body && body.prozessId ? db.holeProzess(String(body.prozessId)) : null;
+    if (vorhanden?.aktuell && vorhanden.aktuell.version !== body.basisVersion) {
+      const [neueste] = versionsListe(vorhanden);
+      return res.status(409).json({ fehler: `Auf dem Server liegt inzwischen Version ${neueste.version}.`, neueste });
     }
     // Ordner und Kurzbeschreibung nur, wenn mitgeschickt; sonst bleibt der bisherige Stand
     const ordnerId = "ordnerId" in body ? (body.ordnerId ? String(body.ordnerId) : null) : undefined;
