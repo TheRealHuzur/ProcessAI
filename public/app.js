@@ -57,6 +57,8 @@
     befehlBezug: $("befehl-bezug"),
     befehlBezugText: $("befehl-bezug-text"),
     bezugWeg: $("btn-bezug-weg"),
+    panelErfassen: $("panel-erfassen"),
+    panelAendern: $("panel-aendern"),
     panelZu: $("btn-panel-zu"),
     panelAuf: $("btn-panel-auf"),
     panelAufKopf: $("panel-auf"),
@@ -914,7 +916,7 @@
     el.listeUnklar.replaceChildren(...unklarheiten.map((u) => {
       const li = befundElement(u, "frage");
       li.dataset.antworten = "";
-      li.title = "Antworten: per Sprache oder Text im Feld „Was soll sich ändern?“ links unten";
+      li.title = "Antworten: per Sprache oder Text im Feld „Was soll sich ändern?“";
       li.addEventListener("click", () => setzeBezugFrage(u));
       return li;
     }));
@@ -935,9 +937,8 @@
     teile.push(`<span class="muted">${modellLabel ? modellLabel.textContent : modell}, ${sekunden} s</span>`);
     el.zusammenfassung.innerHTML = teile.join(" ");
     el.ergebnis.hidden = false;
-    // Das Ergebnis steht unter den Angaben: im linken Feld hinscrollen, die Seite selbst bleibt stehen
-    const inhalt = el.ergebnis.parentElement;
-    inhalt.scrollTop = el.ergebnis.offsetTop - inhalt.offsetTop;
+    // Änderungsfeld und Ergebnis darunter in den Blick holen; nur das linke Feld scrollt, nicht die Seite
+    el.panelErfassen.scrollTop = el.panelAendern.offsetTop - el.panelErfassen.offsetTop;
   }
 
   // ---------- Aktionen ----------
@@ -1003,7 +1004,10 @@
 
   function setzePanelZu(zu) {
     if (el.appMain.classList.contains("panel-zu") === zu) return;
+    // Ausgeblendet vergisst der Browser die Scrollposition
+    if (zu) state.panelScroll = el.panelErfassen.scrollTop;
     el.appMain.classList.toggle("panel-zu", zu);
+    if (!zu) el.panelErfassen.scrollTop = state.panelScroll || 0;
     el.panelAufKopf.hidden = !zu;
     zeigePanelName();
     el.panelZu.setAttribute("aria-expanded", String(!zu));
@@ -1177,6 +1181,7 @@
         setzePanelZu(false);
         el.befehlFortschritt.textContent = rueckfrage;
         el.befehlFortschritt.hidden = false;
+        el.befehlFortschritt.scrollIntoView({ block: "nearest" });
       }
     }
   }

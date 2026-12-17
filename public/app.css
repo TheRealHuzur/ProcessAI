@@ -144,11 +144,10 @@ button { font: inherit; cursor: pointer; }
   overflow-y: auto;
   min-height: 0;
 }
-/* Linkes Feld: Angaben scrollen, das Änderungsfeld bleibt als Fuß stehen */
-.panel-erfassen { padding: 0; gap: 0; overflow: hidden; }
-.panel-inhalt { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; padding: 16px; }
-.panel-inhalt > * { flex-shrink: 0; }
-.panel-fuss { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 16px 14px; border-top: 1px solid var(--border); border-radius: 0 0 14px 14px; background: var(--surface); }
+/* Linkes Feld: Angaben, Änderungsfeld und Ergebnis scrollen gemeinsam */
+.panel-erfassen { gap: 24px; }
+.panel-erfassen > * { flex-shrink: 0; }
+.panel-aendern { display: flex; flex-direction: column; gap: 14px; padding-top: 16px; border-top: 1px solid var(--border); }
 .panel-kopf { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -6px -6px -4px 0; }
 .app-main.panel-zu { grid-template-columns: minmax(0, 1fr); }
 .app-main.panel-zu .panel-erfassen { display: none; }
@@ -354,8 +353,8 @@ a.btn { text-decoration: none; color: inherit; }
 .djs-element.pp-neu .djs-visual > :first-child { stroke: var(--gruen) !important; stroke-width: 3px !important; }
 .djs-element.pp-geaendert .djs-visual > :first-child { stroke: #7c3aed !important; stroke-width: 3px !important; }
 
-/* Änderungsfeld unten im linken Feld: Modell per Sprache oder Text ändern */
-.befehl { display: flex; flex-direction: column; gap: 6px; }
+/* Änderungsfeld im linken Feld: Modell per Sprache oder Text ändern */
+.befehl { display: flex; flex-direction: column; gap: 8px; }
 .befehl-zeile { display: flex; align-items: center; gap: 8px; }
 .befehl-zeile .btn { min-height: 38px; }
 .befehl-zeile .btn-primary { flex: 1; }
@@ -392,7 +391,7 @@ a.btn { text-decoration: none; color: inherit; }
 }
 .befehl-bezug .btn { flex: none; margin-right: -8px; }
 .befehl-bezug-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.befehl-fortschritt { margin: 0; text-align: left; max-height: 96px; overflow-y: auto; }
+.befehl-fortschritt { margin: 0; text-align: left; }
 
 .leer-hinweis {
   position: absolute;
@@ -623,7 +622,7 @@ body.im-register #btn-handbuch { display: none; }
   .app-shell { height: auto; min-height: 100vh; }
   .site-header { height: auto; flex-wrap: wrap; padding: 10px 0; }
   .app-main { grid-template-columns: 1fr; }
-  .panel, .panel-inhalt { overflow: visible; }
+  .panel { overflow: visible; }
   .editor { min-height: 70vh; }
   .btn-label { display: none; }
   .panel-element { width: auto; left: 12px; }
