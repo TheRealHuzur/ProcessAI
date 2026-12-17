@@ -146,13 +146,13 @@ button { font: inherit; cursor: pointer; }
 }
 /* Linkes Feld: Angaben scrollen, das Änderungsfeld bleibt als Fuß stehen */
 .panel-erfassen { padding: 0; gap: 0; overflow: hidden; }
-.panel-inhalt { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 16px; }
+.panel-inhalt { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; padding: 16px; }
 .panel-inhalt > * { flex-shrink: 0; }
 .panel-fuss { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 16px 14px; border-top: 1px solid var(--border); border-radius: 0 0 14px 14px; background: var(--surface); }
 .panel-kopf { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -6px -6px -4px 0; }
 .app-main.panel-zu { grid-template-columns: minmax(0, 1fr); }
 .app-main.panel-zu .panel-erfassen { display: none; }
-.panel-block { display: flex; flex-direction: column; gap: 6px; }
+.panel-block { display: flex; flex-direction: column; gap: 8px; }
 .panel-block.grow { flex: 1 0 auto; min-height: 160px; }
 
 .field-label { font-size: 12px; font-weight: 600; color: var(--text-muted); text-transform: none; }
@@ -245,32 +245,32 @@ a.btn { text-decoration: none; color: inherit; }
 .dialog-erklaerung { margin: -4px 0 10px; }
 
 /* Mikrofon */
-.mic-block { align-items: center; text-align: center; gap: 8px; }
+.mic-block { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; margin-top: 6px; }
 .mic-button {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 26px 12px 14px;
+  gap: 8px;
+  padding: 5px 16px 5px 6px;
   border-radius: 999px;
   border: none;
   background: var(--deep);
   color: #fff;
-  font-size: 16px;
+  font-size: 13.5px;
   font-weight: 600;
-  box-shadow: 0 6px 20px rgba(11, 22, 42, 0.22);
+  box-shadow: 0 3px 10px rgba(11, 22, 42, 0.18);
   transition: transform 0.15s ease, background 0.15s ease;
 }
 .mic-button:hover { transform: translateY(-1px); }
 .mic-icon {
-  width: 40px;
-  height: 40px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   background: var(--sky);
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
-.mic-icon svg { width: 20px; height: 20px; stroke: #fff; fill: none; stroke-width: 2; }
+.mic-icon svg { width: 15px; height: 15px; stroke: #fff; fill: none; stroke-width: 2; }
 .mic-button.is-aktiv { background: var(--rot); }
 .mic-button.is-aktiv .mic-icon { background: #fff; animation: puls 1.4s ease-in-out infinite; }
 .mic-button.is-aktiv .mic-icon svg { stroke: var(--rot); }
@@ -460,8 +460,8 @@ a.btn { text-decoration: none; color: inherit; }
 .bereich-titel { flex: 1; min-width: 0; font-size: 13px; }
 
 /* Angaben zum Prozess im linken Feld: Kurzbeschreibung, Ordner, Arbeitsbereich, Löschen */
-.textarea-kurz { min-height: 52px; resize: vertical; line-height: 1.5; }
-.panel-reihe { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+.textarea-kurz { min-height: 104px; resize: vertical; line-height: 1.5; }
+.panel-reihe { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 24px 12px; }
 .prozess-loeschen { align-self: flex-start; color: var(--text-muted); }
 
 /* Prozessregister als ganze Seite unter der Kopfzeile (Baustein kern/modellierung/register.js).
