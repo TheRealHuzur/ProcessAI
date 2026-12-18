@@ -16,6 +16,7 @@ const teilprozesse = fs.readFileSync(path.join(__dirname, "fixtures", "teilproze
 const { erstelleApp } = await import("../server/index.js");
 const { oeffneDatenbank } = await import("../server/db.js");
 const { neuesModdle } = await import("../server/modell-lesen.js");
+const { systemPrompt } = await import("../server/prompt.js");
 
 let server;
 let basis;
@@ -114,6 +115,16 @@ test("Anleitung enthält Format und Regelwerk", async () => {
   assert.equal(fehler, false);
   assert.match(daten, /modell_speichern/);
   assert.match(daten, /REGELWERK/);
+  assert.match(daten, /ROLLENLISTE FÜR SCHWIMMBAHNEN/);
+  assert.match(daten, /Arbeitsbereich „Workbuddy“/);
+  for (const bahn of ["Chef", "Geschäftszimmer", "Workbuddy", "Claude Code", "Aktenführer", "PRMZR-Eingangsprüfer", "PRMZR-Wissenshüter", "PRMZR-Rohstoffverarbeiter", "PRMZR-Texter", "System"]) {
+    assert.match(daten, new RegExp(`^- ${bahn}: `, "m"), bahn);
+  }
+  assert.ok(daten.indexOf("ROLLENLISTE") < daten.indexOf("REGELWERK"));
+});
+
+test("Rollenliste steht nicht im Prompt der KI der App", () => {
+  assert.doesNotMatch(systemPrompt(), /ROLLENLISTE/);
 });
 
 test("Eigenes Modell prüfen, speichern, lesen; fehlende Arbeitshilfen bleiben", async () => {

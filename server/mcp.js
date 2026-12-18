@@ -3,8 +3,10 @@
 // Zugang über MCP_TOKEN, Kopfzeile x-api-token (Claude) oder Authorization: Bearer (andere Programme).
 // Jede Speicherung ist eine neue Version. Endgültig entfernt nur prozess_loeschen.
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import express from "express";
-import { config, findModel, verfuegbareModelle } from "./config.js";
+import { config, findModel, verfuegbareModelle, ROOT_DIR } from "./config.js";
 import { erzeugeModell, aendereModell, bauenAusJson, zuXml, vergleicheModelle } from "./pipeline.js";
 import { normalisiereModell } from "./modell.js";
 import { systemPrompt } from "./prompt.js";
@@ -201,6 +203,19 @@ const ORDNER_ID = { type: "string", description: "id aus register_lesen; \"\" = 
 const KURZBESCHREIBUNG = { type: "string", description: `Kurzbeschreibung für die Karte im Prozessregister, höchstens ${MAX_KURZBESCHREIBUNG} Zeichen; "" löscht sie. Nicht die Arbeitshilfe.` };
 const ANGABEN_LISTE = (titel) => ({ type: "array", items: { type: "string" }, description: `${titel}, ein Eintrag je Angabe. Ersetzt die bisherige Liste; [] leert sie.` });
 
+// Rollenliste für Schwimmbahnen (Arbeitsbereich Workbuddy): eigene Datei, nur für Claude über MCP,
+// nicht im Prompt der KI der App und nicht im Regelwerk. Bei jedem Aufruf frisch gelesen.
+const ROLLENLISTE_PFAD = path.join(ROOT_DIR, "docs", "rollenliste.md");
+
+function rollenliste() {
+  try {
+    return fs.readFileSync(ROLLENLISTE_PFAD, "utf8").trim();
+  } catch (error) {
+    console.error("Rollenliste konnte nicht gelesen werden:", error.message);
+    return "ROLLENLISTE FÜR SCHWIMMBAHNEN: nicht lesbar. Frag Patrick, bevor du im Arbeitsbereich Workbuddy Bahnen benennst.";
+  }
+}
+
 function werkzeuge({ db, llm }) {
   const llmOption = llm ? { llm } : {};
 
@@ -208,7 +223,7 @@ function werkzeuge({ db, llm }) {
     {
       name: "anleitung_lesen",
       title: "Anleitung und Regelwerk lesen",
-      description: "Liefert das JSON-Format des Prozessmodells, die Arbeitsweise und das vollständige BPMN-Regelwerk. Vor modell_speichern lesen.",
+      description: "Liefert das JSON-Format des Prozessmodells, die Arbeitsweise, die Rollenliste für Schwimmbahnen im Arbeitsbereich Workbuddy und das vollständige BPMN-Regelwerk. Vor modell_speichern lesen.",
       inputSchema: { type: "object", properties: {} },
       annotations: NUR_LESEN,
       run: async () => `ANLEITUNG FÜR DICH ALS CLAUDE DESKTOP
@@ -219,6 +234,8 @@ Unten steht die Anleitung, die auch die KI der App bekommt. Für dich gilt sie m
 - Lässt du beim Speichern eines bestehenden Prozesses "beschreibung" oder "wissen" an einem Element weg, bleibt der bisherige Stand erhalten. Ein leerer Wert löscht.
 - Prüfe mit nur_pruefen: true, bis "fehler" leer ist, und speichere dann. Hinweise sind Korrekturen, die die App selbst gemacht hat.
 - Für reine Wissenspflege ohne Änderung am Ablauf nimm arbeitshilfen_setzen, dann bleibt die Anordnung im Diagramm stehen.
+
+${rollenliste()}
 
 ${systemPrompt()}`
     },
