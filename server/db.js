@@ -143,7 +143,39 @@ export const MIGRATIONEN = [
    CREATE INDEX idx_wartepunkte_offen ON wartepunkte(status, frist);
    CREATE INDEX idx_wartepunkte_lauf ON wartepunkte(lauf_id);`,
   // 6: Kanal am Wartepunkt (Phase 17.3): wo das Ereignis eintrifft; leer heißt nicht angegeben. Erlaubte Werte prüft server/leitstand.js.
-  `ALTER TABLE wartepunkte ADD COLUMN kanal TEXT NOT NULL DEFAULT '';`
+  `ALTER TABLE wartepunkte ADD COLUMN kanal TEXT NOT NULL DEFAULT '';`,
+  // 7: Wartepunkte ohne Frist (Phase 17.3), nur mit Grund. SQLite kann NOT NULL nicht ändern, deshalb wird die Tabelle neu gebaut.
+  `CREATE TABLE wartepunkte_neu (
+     id TEXT PRIMARY KEY,
+     lauf_id TEXT NOT NULL REFERENCES laeufe(id),
+     element_id TEXT NOT NULL,
+     element_name TEXT NOT NULL DEFAULT '',
+     version INTEGER,
+     worauf TEXT NOT NULL,
+     merkmal TEXT NOT NULL DEFAULT '',
+     erkennung TEXT NOT NULL DEFAULT '',
+     kanal TEXT NOT NULL DEFAULT '',
+     frist TEXT,
+     ohne_frist_grund TEXT NOT NULL DEFAULT '',
+     bei_fristablauf TEXT NOT NULL DEFAULT '',
+     weiter_element_id TEXT,
+     weiter_element_name TEXT NOT NULL DEFAULT '',
+     status TEXT NOT NULL DEFAULT 'offen' CHECK (status IN ('offen', 'geschlossen')),
+     ergebnis TEXT,
+     gesetzt TEXT NOT NULL,
+     erfasst TEXT NOT NULL,
+     geschlossen TEXT,
+     schluss_notiz TEXT NOT NULL DEFAULT '',
+     CHECK ((frist IS NULL) = (ohne_frist_grund <> ''))
+   );
+   INSERT INTO wartepunkte_neu (id, lauf_id, element_id, element_name, version, worauf, merkmal, erkennung, kanal, frist, bei_fristablauf,
+                                weiter_element_id, weiter_element_name, status, ergebnis, gesetzt, erfasst, geschlossen, schluss_notiz)
+     SELECT id, lauf_id, element_id, element_name, version, worauf, merkmal, erkennung, kanal, frist, bei_fristablauf,
+            weiter_element_id, weiter_element_name, status, ergebnis, gesetzt, erfasst, geschlossen, schluss_notiz FROM wartepunkte;
+   DROP TABLE wartepunkte;
+   ALTER TABLE wartepunkte_neu RENAME TO wartepunkte;
+   CREATE INDEX idx_wartepunkte_offen ON wartepunkte(status, frist);
+   CREATE INDEX idx_wartepunkte_lauf ON wartepunkte(lauf_id);`
 ];
 
 // Prozessregister: Ordnerebenen, Länge von Ordnernamen und Kurzbeschreibung (wie im Portal-Modul Modellierung)

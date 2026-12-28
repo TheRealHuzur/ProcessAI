@@ -27,7 +27,7 @@ function jaNein(wert, feld) {
 const basisUrl = (req) => `${req.protocol}://${req.get("host")}`;
 
 // GET /api/leitstand/fristen?bis=JJJJ-MM-TT        fällige: Frist bis einschließlich bis (Standard heute, Berliner Zeit)
-// GET /api/leitstand/fristen?alle=1                alle offenen Wartepunkte offener Läufe, ohne Blick auf die Frist
+// GET /api/leitstand/fristen?alle=1                alle offenen Wartepunkte offener Läufe, ohne Blick auf die Frist, auch ohne Frist (frist: null)
 // Beides mit &art=nachricht (zeit, bedingt, aufgabe ...) und &kanal=mail (system, gespraech, ohne) begrenzbar (Phase 17.3).
 // Wartepunkt-ID und Frist zusammen erkennen eine Fälligkeit wieder; nach einer Verlängerung ist es eine neue.
 export function fristenRouter({ db }) {

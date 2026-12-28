@@ -83,7 +83,7 @@ after(() => {
 test("Migration 5 legt die Tabellen des Leitstands an", () => {
   const db = new DatabaseSync(path.join(tmp, "prozesspilot.db"));
   assert.equal(db.prepare("PRAGMA user_version").get().user_version, MIGRATIONEN.length);
-  assert.equal(MIGRATIONEN.length, 6);
+  assert.equal(MIGRATIONEN.length, 7);
   const tabellen = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
   for (const t of ["laeufe", "lauf_bezuege", "lauf_eintraege", "wartepunkte"]) assert.ok(tabellen.includes(t), t);
   db.close();
@@ -504,6 +504,53 @@ test("Kanal am Wartepunkt: setzen, nachtragen, abfragen, Hinweis wenn er fehlt; 
   const nurZeit = await setze("Gateway_Warten", "mail");
   assert.match(nurZeit.hinweise[0], /Nachrichtenereignis dahinter/);
   await ok("lauf_abbrechen", { lauf_id: lauf, grund: "Test beendet" });
+});
+
+test("Warten ohne Frist: nur mit Grund, nie am Zeitereignis, nie fällig, Wechsel in beide Richtungen", async () => {
+  const id = (await ok("modell_speichern", { modell: structuredClone(beispiel), name: "Ohne Frist" })).prozess_id;
+  const lauf = (await ok("lauf_anlegen", { prozess_id: id, auftrag: "Interne Übergabe" })).lauf;
+  const basis = { lauf_id: lauf, element_id: "Event_UnterlagenEingegangen", worauf: "Freigabe durch Patrick", merkmal: "FRISTLOS-1", kanal: "gespraech" };
+  await abgelehnt("wartepunkt_setzen", basis, /ohne_frist_grund/);
+  await abgelehnt("wartepunkt_setzen", { ...basis, frist: SPAET, ohne_frist_grund: "x" }, /nicht beides/);
+  await abgelehnt("wartepunkt_setzen", { ...basis, element_id: "Event_FristAbgelaufen", ohne_frist_grund: "x" }, /Zeitereignis/);
+
+  const w = await ok("wartepunkt_setzen", { ...basis, ohne_frist_grund: "interne Übergabe" });
+  assert.deepEqual([w.wartepunkt.frist, w.wartepunkt.ohne_frist_grund, w.wartepunkt.faellig, w.hinweise], [null, "interne Übergabe", false, []]);
+  assert.deepEqual([w.lauf.stand, w.lauf.wartet_auf[0].frist, w.lauf.wartet_auf[0].faellig], ["wartet", null, false]);
+  const gateway = await ok("wartepunkt_setzen", { ...basis, element_id: "Gateway_Warten", ohne_frist_grund: "Test" });
+  assert.match(gateway.hinweise[0], /Zeitereignis/);
+  await ok("wartepunkt_setzen", { ...basis, frist: SPAET });
+
+  // Reihenfolge und Filter
+  const suche = async (mehr = {}) => (await ok("wartepunkte_suchen", { merkmal: "FRISTLOS-1", ...mehr })).wartepunkte.map((x) => x.frist);
+  assert.deepEqual(await suche(), [SPAET, null, null], "ohne Frist am Ende");
+  assert.deepEqual(await suche({ ohne_frist: true }), [null, null]);
+
+  // Fällige nie, alle schon
+  const lese = { kopf: { Authorization: "Bearer lese-token" } };
+  const eigene = async (q) => (await http(`/api/leitstand/fristen${q}`, lese)).json.fristen.filter((x) => x.merkmal === "FRISTLOS-1");
+  assert.deepEqual((await eigene("?bis=9999-12-31")).map((x) => x.frist), [SPAET]);
+  const alle = await eigene("?alle=1");
+  assert.deepEqual(alle.map((x) => [x.frist, x.ohne_frist_grund]), [[SPAET, ""], [null, "interne Übergabe"], [null, "Test"]]);
+
+  // Wechsel: Frist setzen, wieder entfernen, Grund ändern
+  const wp = w.wartepunkt.wartepunkt_id;
+  const mit = await ok("wartepunkt_aendern", { wartepunkt_id: wp, frist: SPAET });
+  assert.deepEqual([mit.wartepunkt.frist, mit.wartepunkt.ohne_frist_grund], [SPAET, ""]);
+  await abgelehnt("wartepunkt_aendern", { wartepunkt_id: wp, ohne_frist_grund: "" }, /ohne_frist_grund/);
+  const ohne = await ok("wartepunkt_aendern", { wartepunkt_id: wp, ohne_frist_grund: "läuft gut" });
+  assert.deepEqual([ohne.wartepunkt.frist, ohne.wartepunkt.ohne_frist_grund], [null, "läuft gut"]);
+  await ok("wartepunkt_aendern", { wartepunkt_id: wp, ohne_frist_grund: "läuft sehr gut" });
+  await ok("wartepunkt_aendern", { wartepunkt_id: wp, kanal: "mail" });
+  const verlauf = (await ok("lauf_lesen", { lauf_id: lauf })).verlauf.filter((e) => e.wartepunkt_id === wp);
+  assert.deepEqual(verlauf.map((e) => e.art), ["wartet", "frist_geaendert", "frist_geaendert", "wartepunkt_geaendert", "wartepunkt_geaendert"]);
+  assert.match(verlauf[0].text, /ohne Frist \(interne Übergabe\)/);
+  assert.deepEqual(verlauf[2].daten, { frist_alt: SPAET, frist_neu: null });
+
+  const zeit = await ok("wartepunkt_setzen", { ...basis, element_id: "Event_FristAbgelaufen", frist: SPAET });
+  await abgelehnt("wartepunkt_aendern", { wartepunkt_id: zeit.wartepunkt.wartepunkt_id, ohne_frist_grund: "x" }, /Zeitereignis/);
+  const ende = await ok("lauf_abbrechen", { lauf_id: lauf, grund: "Test beendet" });
+  assert.match(ende.hinweise[0], /ohne Frist/);
 });
 
 test("elementAngaben: Schreibweisen anderer Werkzeuge", () => {

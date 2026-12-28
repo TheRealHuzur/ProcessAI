@@ -54,6 +54,7 @@
   }
 
   function fristMarke(frist, faellig) {
+    if (!frist) return knoten("span", { class: "ls-leer", text: "ohne Frist" });
     return knoten("span", { class: `ls-frist${faellig ? " ls-frist--faellig" : ""}`, title: faellig ? "Frist erreicht" : null, text: fristText(frist) });
   }
 
@@ -202,7 +203,7 @@
           w.kanal ? angabe("Kanal", w.kanal_name) : null,
           w.merkmal ? angabe("Merkmal", w.merkmal) : null,
           w.erkennung ? angabe("Erkennbar an", w.erkennung) : null,
-          angabe("Frist", fristText(w.frist)),
+          angabe("Frist", w.frist ? fristText(w.frist) : `keine: ${w.ohne_frist_grund}`),
           w.bei_fristablauf ? angabe("Bei Fristablauf", w.bei_fristablauf) : null,
           w.weiter_bei ? angabe("Weiter bei", w.weiter_bei) : null,
           angabe("Wartet seit", zeitText(w.seit, { nachgetragen: w.nachgetragen }), w.nachgetragen ? knoten("span", { class: "ls-klein", text: `nachgetragen am ${zeitText(w.erfasst)}` }) : null),
@@ -214,7 +215,7 @@
       const extra = [];
       if (e.nachgetragen) extra.push(knoten("span", { class: "ls-marke", text: `nachgetragen am ${zeitText(e.erfasst)}` }));
       if (e.erkannt_von) extra.push(knoten("span", { class: "ls-marke", text: `erkannt von ${e.erkannt_von}` }));
-      if (e.daten && e.daten.frist_alt) extra.push(knoten("span", { class: "ls-marke", text: `Frist ${fristText(e.daten.frist_alt)} → ${fristText(e.daten.frist_neu)}` }));
+      if (e.daten && "frist_alt" in e.daten) extra.push(knoten("span", { class: "ls-marke", text: `Frist ${fristText(e.daten.frist_alt) || "ohne"} → ${fristText(e.daten.frist_neu) || "ohne"}` }));
       if (e.daten && e.daten.ergebnis) extra.push(knoten("span", { class: "ls-marke", text: ERGEBNIS_NAMEN[e.daten.ergebnis] || e.daten.ergebnis }));
       if (e.daten && typeof e.daten.ohne_korrektur === "boolean") extra.push(knoten("span", { class: "ls-marke", text: e.daten.ohne_korrektur ? "ohne Korrektur" : "mit Korrektur" }));
       if (e.aufgerufener_lauf_id) extra.push(knoten("a", { class: "ls-marke", href: `#lauf=${encodeURIComponent(e.aufgerufener_lauf_id)}`, text: laufIds.get(e.aufgerufener_lauf_id) || "aufgerufener Lauf" }));
