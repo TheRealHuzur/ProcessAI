@@ -16,7 +16,7 @@ const beispiel = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "examples
 
 const { erstelleApp } = await import("../server/index.js");
 const { oeffneDatenbank, MIGRATIONEN } = await import("../server/db.js");
-const { berlinerTag } = await import("../server/leitstand.js");
+const { berlinerTag, elementAngaben } = await import("../server/leitstand.js");
 const { config } = await import("../server/config.js");
 
 // Fristen weit weg vom Testdatum, damit die Tests an jedem Tag gleich laufen
@@ -396,6 +396,86 @@ test("Fristen-Schnittstelle: eigener Lesezugang, fällige Wartepunkte mit Link",
     config.leitstandLesetoken = vorher;
   }
   await ok("lauf_abbrechen", { lauf_id: lauf.lauf, grund: "Test beendet" });
+});
+
+// ---------- Phase 17.3: Art der Wartestelle ----------
+
+test("Art der Wartestelle: aus dem Modell, Gateway mit Ereignissen dahinter, Hinweis bei Aufgaben, Abfrage nach Art", async () => {
+  const modell = structuredClone(beispiel);
+  modell.elemente.push({ id: "Event_HakenGesetzt", typ: "zwischen", art: "bedingt", name: "Haken im CheckDESK ist gesetzt", rolle: modell.elemente[0].rolle, beschreibung: "" });
+  const f = modell.fluesse.find((x) => x.von === "Task_BescheidErstellen");
+  modell.fluesse.push({ id: "Flow_Haken", von: "Event_HakenGesetzt", nach: f.nach, name: "" });
+  f.nach = "Event_HakenGesetzt";
+  const id = (await ok("modell_speichern", { modell, name: "Arten der Wartestellen" })).prozess_id;
+  const lauf = (await ok("lauf_anlegen", { prozess_id: id, auftrag: "Arten prüfen" })).lauf;
+  const setze = (element_id) => ok("wartepunkt_setzen", { lauf_id: lauf, element_id, worauf: `Warten an ${element_id}`, merkmal: "ARTEN-1", frist: SPAET });
+
+  const nachricht = await setze("Event_UnterlagenEingegangen");
+  assert.deepEqual([nachricht.wartepunkt.art, nachricht.wartepunkt.art_name], ["nachricht", "Nachrichtenereignis"]);
+  assert.deepEqual(nachricht.hinweise, []);
+  assert.equal(nachricht.lauf.wartet_auf[0].art, "nachricht");
+  const zeit = await setze("Event_FristAbgelaufen");
+  assert.equal(zeit.wartepunkt.art, "zeit");
+  const bedingt = await setze("Event_HakenGesetzt");
+  assert.equal(bedingt.wartepunkt.art, "bedingt");
+  assert.deepEqual(bedingt.hinweise, []);
+
+  const gateway = await setze("Gateway_Warten");
+  assert.equal(gateway.wartepunkt.art, "ereignisgateway");
+  assert.equal(gateway.wartepunkt.art_name, "Ereignisbasiertes Gateway");
+  assert.deepEqual(gateway.wartepunkt.ereignisse.map((e) => [e.element_id, e.art]).sort(), [["Event_FristAbgelaufen", "zeit"], ["Event_UnterlagenEingegangen", "nachricht"]]);
+  assert.deepEqual(gateway.hinweise, [], "am ereignisbasierten Gateway darf gewartet werden");
+
+  const aufgabe = await setze("Task_AntragPruefen");
+  assert.equal(aufgabe.wartepunkt.art, "aufgabe");
+  assert.equal(aufgabe.wartepunkt.status, "offen", "Hinweis, keine Sperre");
+  assert.match(aufgabe.hinweise[0], /kein empfangendes Zwischenereignis/);
+  const ende = await setze("End_BescheidVersendet");
+  assert.equal(ende.wartepunkt.art, "ende", "ein sendendes Endereignis ist keine Nachricht, auf die gewartet wird");
+  assert.equal(ende.hinweise.length, 1);
+
+  // Abfrage nach Art; das Gateway passt zu den Arten dahinter
+  const suche = async (art) => (await ok("wartepunkte_suchen", { merkmal: "ARTEN-1", art })).wartepunkte.map((w) => w.element_id).sort();
+  assert.deepEqual(await suche("nachricht"), ["Event_UnterlagenEingegangen", "Gateway_Warten"]);
+  assert.deepEqual(await suche("zeit"), ["Event_FristAbgelaufen", "Gateway_Warten"]);
+  assert.deepEqual(await suche("bedingt"), ["Event_HakenGesetzt"]);
+  assert.deepEqual(await suche("aufgabe"), ["Task_AntragPruefen"]);
+  const knapp = await ok("wartepunkte_suchen", { merkmal: "ARTEN-1", max: 2 });
+  assert.deepEqual([knapp.gesamt, knapp.wartepunkte.length], [6, 2], "gesamt zeigt, dass gekürzt wurde");
+  await abgelehnt("wartepunkte_suchen", { art: "brieftaube" }, /art muss/);
+
+  // Lese-Schnittstelle: alle offenen ohne Umweg über ein fernes Datum, nach Art
+  const lese = { kopf: { Authorization: "Bearer lese-token" } };
+  const eigene = (r) => r.json.fristen.filter((x) => x.merkmal === "ARTEN-1");
+  assert.equal(eigene(await http("/api/leitstand/fristen", lese)).length, 0, "nichts davon ist fällig");
+  const alle = await http("/api/leitstand/fristen?alle=1", lese);
+  assert.equal(alle.json.bis, null);
+  assert.equal(eigene(alle).length, 6);
+  const nurNachricht = eigene(await http("/api/leitstand/fristen?alle=1&art=nachricht", lese));
+  assert.deepEqual(nurNachricht.map((x) => x.art).sort(), ["ereignisgateway", "nachricht"]);
+  assert.equal((await http(`/api/leitstand/fristen?alle=1&bis=${SPAET}`, lese)).status, 400);
+  assert.equal((await http("/api/leitstand/fristen?alle=vielleicht", lese)).status, 400);
+  assert.equal((await http("/api/leitstand/fristen?art=brieftaube", lese)).status, 400);
+  assert.equal((await ok("fristen_faellig", { alle: true, art: "bedingt" })).fristen.filter((x) => x.merkmal === "ARTEN-1").length, 1);
+
+  // Fehlt das Element in der neuesten Version, gilt die Version, in der der Wartepunkt gesetzt wurde
+  const ohne = structuredClone(beispiel);
+  await ok("modell_speichern", { prozess_id: id, modell: ohne });
+  const nachher = (await ok("lauf_lesen", { lauf_id: lauf })).wartepunkte.find((w) => w.element_id === "Event_HakenGesetzt");
+  assert.equal(nachher.art, "bedingt");
+  await ok("lauf_abbrechen", { lauf_id: lauf, grund: "Test beendet" });
+});
+
+test("elementAngaben: Schreibweisen anderer Werkzeuge", () => {
+  const a = elementAngaben(`<definitions><process id="P"><!-- <intermediateCatchEvent id="Weg"> -->
+    <intermediateCatchEvent id='A' name="Antwort &gt; 3 &amp; mehr"><documentation>timerEventDefinition</documentation><extensionElements/><messageEventDefinition id="M"/></intermediateCatchEvent>
+    <bpmn2:boundaryEvent attachedToRef="T" id="B"><bpmn2:timerEventDefinition/></bpmn2:boundaryEvent>
+    <intermediateCatchEvent id="C"/><intermediateThrowEvent id="D"><messageEventDefinition/></intermediateThrowEvent>
+    <eventBasedGateway id="G"/><sequenceFlow targetRef="A" sourceRef="G" id="F"/></process></definitions>`);
+  assert.deepEqual(["A", "B", "C", "D", "G"].map((id) => a.get(id).art), ["nachricht", "zeit", "zwischen", "zwischen", "ereignisgateway"]);
+  assert.equal(a.get("A").name, "Antwort > 3 & mehr");
+  assert.deepEqual(a.get("G").nach, ["A"]);
+  assert.equal(a.has("Weg"), false);
 });
 
 test("Ansicht: Leitstand nur nach Anmeldung, offene Läufe, Lauf, Läufe je Prozess, Zahlen im Register", async () => {

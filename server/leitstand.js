@@ -164,12 +164,66 @@ export function artName(typ) {
   return ART_NAMEN[lokal.charAt(0).toLowerCase() + lokal.slice(1)] || OHNE_NAMEN;
 }
 
-// id → Art aller Elemente eines BPMN-XML, ohne Parser (für Einträge, die ohne Namen gespeichert wurden)
-function artenAusXml(xml) {
-  const arten = new Map();
-  const muster = /<(?:[\w.-]+:)?([A-Za-z]+)\b[^>]*?\sid="([^"]+)"/g;
-  for (let m = muster.exec(xml); m; m = muster.exec(xml)) if (!arten.has(m[2])) arten.set(m[2], m[1]);
-  return arten;
+// Art eines Elements (Phase 17.3): Sie bestimmt, auf welchem Weg das erwartete Ereignis erkannt wird.
+// Empfangende Zwischenereignisse tragen ihre Ereignisart, alles andere die Elementart mit denselben Wörtern wie prozess_lesen.
+const EREIGNIS_ARTEN = { timerEventDefinition: "zeit", messageEventDefinition: "nachricht", conditionalEventDefinition: "bedingt" };
+const EMPFANGEND = new Set(["intermediateCatchEvent", "boundaryEvent"]);
+const ELEMENT_ARTEN = {
+  startEvent: "start",
+  intermediateCatchEvent: "zwischen",
+  intermediateThrowEvent: "zwischen",
+  boundaryEvent: "zwischen",
+  endEvent: "ende",
+  task: "aufgabe",
+  userTask: "aufgabe",
+  manualTask: "aufgabe",
+  serviceTask: "aufgabe",
+  scriptTask: "aufgabe",
+  sendTask: "aufgabe",
+  receiveTask: "aufgabe",
+  businessRuleTask: "aufgabe",
+  subProcess: "teilprozess",
+  callActivity: "aufrufaktivitaet",
+  exclusiveGateway: "xor",
+  parallelGateway: "und",
+  eventBasedGateway: "ereignisgateway",
+  inclusiveGateway: "oder",
+  complexGateway: "komplex"
+};
+const EREIGNIS_ART_NAMEN = { zeit: "Zeitereignis", nachricht: "Nachrichtenereignis", bedingt: "Bedingtes Ereignis" };
+const UNBEKANNT = "unbekannt";
+// Wonach sich Wartepunkte abfragen lassen
+export const WARTE_ARTEN = [...Object.keys(EREIGNIS_ART_NAMEN), ...new Set(Object.values(ELEMENT_ARTEN)), UNBEKANNT];
+
+// id → { typ, name, art, nach } aller Elemente eines BPMN-XML, ohne Parser (die lesenden Wege sind synchron).
+// typ ist der lokale BPMN-Typ, nach sind die Ziele der ausgehenden Sequenzflüsse.
+export function elementAngaben(xml) {
+  const angaben = new Map();
+  const fluesse = [];
+  let ereignis = null;
+  const entschluesselt = (t) => t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(x?)([0-9a-f]+);/gi, (_, x, z) => String.fromCodePoint(parseInt(z, x ? 16 : 10))).replace(/&amp;/g, "&");
+  const attribut = (text, name) => {
+    const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(text);
+    return m ? entschluesselt(m[1] ?? m[2]) : "";
+  };
+  const ohneTexte = String(xml).replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/g, "");
+  const muster = /<(\/?)(?:[\w.-]+:)?([A-Za-z]+)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+  for (let m = muster.exec(ohneTexte); m; m = muster.exec(ohneTexte)) {
+    const [, schluss, typ, rest] = m;
+    if (schluss) {
+      if (EMPFANGEND.has(typ)) ereignis = null;
+      continue;
+    }
+    if (EREIGNIS_ARTEN[typ] && ereignis) ereignis.art = EREIGNIS_ARTEN[typ];
+    if (typ === "sequenceFlow") fluesse.push([attribut(rest, "sourceRef"), attribut(rest, "targetRef")]);
+    const id = attribut(rest, "id");
+    if (!id || angaben.has(id)) continue;
+    const eintrag = { typ, name: attribut(rest, "name").replace(/\s+/g, " ").trim(), art: ELEMENT_ARTEN[typ] || UNBEKANNT, nach: [] };
+    angaben.set(id, eintrag);
+    if (EMPFANGEND.has(typ) && !/\/\s*$/.test(rest)) ereignis = eintrag;
+  }
+  for (const [von, nach] of fluesse) angaben.get(von)?.nach.push(nach);
+  return angaben;
 }
 
 function likeMuster(wert) {
@@ -178,8 +232,8 @@ function likeMuster(wert) {
 
 // ---------- Leitstand ----------
 
-// db: DatabaseSync; holeProzess: aus dem Repository (Prozess mit neuester Version unter "aktuell")
-export function erstelleLeitstand(db, { holeProzess }) {
+// db: DatabaseSync; holeProzess und holeVersion: aus dem Repository (holeProzess mit neuester Version unter "aktuell")
+export function erstelleLeitstand(db, { holeProzess, holeVersion }) {
   const s = {
     neuerLauf: db.prepare(`
       INSERT INTO laeufe (id, nummer, prozess_id, prozess_name, auftrag, status, begonnen, version_beginn, aufruf_lauf_id, aufruf_element_id, aufruf_element_name, letzter_eintrag, erfasst)
@@ -217,7 +271,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
     zahlenJeProzess: db.prepare("SELECT prozess_id, COUNT(*) AS gesamt, SUM(status = 'offen') AS offen FROM laeufe GROUP BY prozess_id"),
     faellig: db.prepare(`
       SELECT w.*, l.nummer, l.prozess_id, l.prozess_name, l.auftrag FROM wartepunkte w JOIN laeufe l ON l.id = w.lauf_id
-      WHERE w.status = 'offen' AND l.status = 'offen' AND w.frist <= ? ORDER BY w.frist, l.nummer`),
+      WHERE w.status = 'offen' AND l.status = 'offen' AND (? IS NULL OR w.frist <= ?) ORDER BY w.frist, l.nummer`),
     bereichVonProzess: db.prepare("SELECT p.arbeitsbereich_id, a.name FROM prozesse p LEFT JOIN arbeitsbereiche a ON a.id = p.arbeitsbereich_id WHERE p.id = ?"),
     auswertungProzesse: db.prepare(`
       SELECT prozess_id, MAX(prozess_name) AS prozess_name, COUNT(*) AS laeufe,
@@ -238,18 +292,54 @@ export function erstelleLeitstand(db, { holeProzess }) {
   };
 
   // Anzeigename eines Elements: gespeicherter Name, sonst die Art aus der neuesten Version (Einträge vor dem Ersatznamen)
-  const artenCache = new Map();
+  const angabenCache = new Map();
+  function neuesteAngaben(prozessId) {
+    const prozess = holeProzess(prozessId);
+    if (!prozess || !prozess.aktuell) return null;
+    let eintrag = angabenCache.get(prozessId);
+    if (!eintrag || eintrag.version !== prozess.aktuell.version) {
+      eintrag = { version: prozess.aktuell.version, angaben: elementAngaben(prozess.aktuell.bpmn_xml) };
+      angabenCache.set(prozessId, eintrag);
+    }
+    return eintrag;
+  }
   function anzeige(prozessId, elementId, name) {
     if (name) return name;
     if (!elementId) return "";
-    const prozess = holeProzess(prozessId);
-    if (!prozess || !prozess.aktuell) return OHNE_NAMEN;
-    let eintrag = artenCache.get(prozessId);
-    if (!eintrag || eintrag.version !== prozess.aktuell.version) {
-      eintrag = { version: prozess.aktuell.version, arten: artenAusXml(prozess.aktuell.bpmn_xml) };
-      artenCache.set(prozessId, eintrag);
+    const neueste = neuesteAngaben(prozessId);
+    return neueste ? artName(neueste.angaben.get(elementId)?.typ) : OHNE_NAMEN;
+  }
+
+  // Art der Wartestelle aus der neuesten Version; fehlt das Element dort, aus der Version, in der der Wartepunkt gesetzt wurde.
+  // Am ereignisbasierten Gateway kommen die Ereignisse dahinter mit: Dort wartet der Lauf auf jedes davon.
+  function artAngaben(prozessId, elementId, version) {
+    const neueste = neuesteAngaben(prozessId);
+    let angaben = neueste?.angaben;
+    if (!angaben?.has(elementId)) {
+      const alt = neueste && version != null && version !== neueste.version ? holeVersion(prozessId, version) : null;
+      angaben = alt ? elementAngaben(alt.bpmn_xml) : null;
     }
-    return artName(eintrag.arten.get(elementId));
+    const e = angaben?.get(elementId);
+    if (!e) return { art: UNBEKANNT, art_name: "Unbekannt (Element nicht mehr im Modell)" };
+    const benannt = (x) => ({ art: x.art, art_name: EREIGNIS_ART_NAMEN[x.art] || artName(x.typ) });
+    return {
+      ...benannt(e),
+      ...(e.typ === "eventBasedGateway"
+        ? { ereignisse: e.nach.filter((id) => angaben.has(id)).map((id) => ({ element_id: id, element: angaben.get(id).name || artName(angaben.get(id).typ), ...benannt(angaben.get(id)) })) }
+        : {})
+    };
+  }
+  const istWartestelle = (prozessId, elementId) => {
+    const typ = neuesteAngaben(prozessId)?.angaben.get(elementId)?.typ;
+    return typ === "eventBasedGateway" || EMPFANGEND.has(typ);
+  };
+
+  // Filter nach Art; ein ereignisbasiertes Gateway passt auch zu den Arten der Ereignisse dahinter
+  function artFilter(wert) {
+    const art = String(wert ?? "").trim().toLowerCase();
+    if (!art) return null;
+    if (!WARTE_ARTEN.includes(art)) throw new LeitstandFehler(`art muss eine davon sein: ${WARTE_ARTEN.join(", ")}.`);
+    return (w) => w.art === art || (w.ereignisse || []).some((e) => e.art === art);
   }
   // Element eines gespeicherten Wartepunkts oder Laufs für einen neuen Eintrag, mit Ersatzname
   const elementVon = (prozessId, id, name) => (id ? { id, name: anzeige(prozessId, id, name) } : null);
@@ -341,6 +431,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
       status: w.status,
       element_id: w.element_id,
       element: anzeige(prozessId, w.element_id, w.element_name),
+      ...artAngaben(prozessId, w.element_id, w.version),
       worauf: w.worauf,
       merkmal: w.merkmal,
       erkennung: w.erkennung,
@@ -376,7 +467,7 @@ export function erstelleLeitstand(db, { holeProzess }) {
       ...(lauf.beendet ? { beendet: lauf.beendet } : {}),
       bezuege: s.bezuege.all(lauf.id).map(({ art, wert }) => ({ art, wert })),
       ...(stelle ? { stelle: { element_id: stelle.element_id, element: anzeige(lauf.prozess_id, stelle.element_id, stelle.element_name), art: stelle.art, art_name: ARTEN[stelle.art]?.name || stelle.art, zeit: stelle.zeit } } : {}),
-      wartet_auf: offen.map((w) => ({ wartepunkt_id: w.id, element: anzeige(lauf.prozess_id, w.element_id, w.element_name), worauf: w.worauf, merkmal: w.merkmal, frist: w.frist, faellig: w.frist <= berlinerTag() })),
+      wartet_auf: offen.map((w) => ({ wartepunkt_id: w.id, element: anzeige(lauf.prozess_id, w.element_id, w.element_name), ...artAngaben(lauf.prozess_id, w.element_id, w.version), worauf: w.worauf, merkmal: w.merkmal, frist: w.frist, faellig: w.frist <= berlinerTag() })),
       ...(eltern ? { aufgerufen_von: { lauf_id: eltern.id, lauf: `L-${eltern.nummer}`, prozess: eltern.prozess_name, schritt_id: lauf.aufruf_element_id, schritt: anzeige(eltern.prozess_id, lauf.aufruf_element_id, lauf.aufruf_element_name) } } : {}),
       aufrufe: s.kinder.all(lauf.id).map((k) => ({ lauf_id: k.id, lauf: `L-${k.nummer}`, prozess: k.prozess_name, stand: standVon(k) })),
       ...(lauf.status === "abgeschlossen"
@@ -566,6 +657,10 @@ export function erstelleLeitstand(db, { holeProzess }) {
         eintrag(lauf.id, { art: "wartet", zeit: w.seit, element: el, version: st.version, text: `Wartet auf ${w.worauf}, Frist ${deTag(w.frist)}.`, wartepunktId: id });
       });
       const hinweise = w.frist < berlinerTag() ? [`Die Frist ${w.frist} ist schon abgelaufen; der Wartepunkt ist sofort fällig.`] : [];
+      if (!istWartestelle(lauf.prozess_id, el.id)) {
+        const { art_name: artText } = artAngaben(lauf.prozess_id, el.id, st.version);
+        hinweise.push(`„${el.name}“ (${artText}) ist kein empfangendes Zwischenereignis und kein ereignisbasiertes Gateway. Der Wartepunkt ist gesetzt, seine Art sagt aber nicht, wie das Ereignis erkannt wird: Nur die Frist meldet sich. Gewartet wird sonst nur an Zwischenereignissen; fehlt eines im Modell, dort ergänzen.`);
+      }
       return { wartepunkt: wartepunktAusgabe(s.wartepunkt.get(id)), lauf: laufKurz(s.lauf.get(lauf.id)), hinweise };
     },
 
@@ -680,7 +775,9 @@ export function erstelleLeitstand(db, { holeProzess }) {
     },
 
     // Wartepunkte (Standard: nur offene) nach Merkmal, Bezug oder Text
-    wartepunkteSuchen({ merkmal, bezug, text: t, nurOffen = true, max = 100 } = {}) {
+    // Ergebnis: { gesamt, wartepunkte }; gesamt zählt alle Passenden, auch über max hinaus
+    wartepunkteSuchen({ merkmal, bezug, text: t, art, nurOffen = true, max = 100 } = {}) {
+      const passt = artFilter(art);
       const bedingungen = [];
       const werte = [];
       if (nurOffen) bedingungen.push("w.status = 'offen' AND l.status = 'offen'");
@@ -695,21 +792,30 @@ export function erstelleLeitstand(db, { holeProzess }) {
         werte.push(m, m, m, m, m);
       }
       const grenze = Math.min(Math.max(Number(max) || 100, 1), MAX_TREFFER_LISTE);
-      const sql = `SELECT w.* FROM wartepunkte w JOIN laeufe l ON l.id = w.lauf_id ${bedingungen.length ? `WHERE ${bedingungen.join(" AND ")}` : ""} ORDER BY w.frist, l.nummer LIMIT ${grenze}`;
-      return db.prepare(sql).all(...werte).map((w) => {
-        const lauf = s.lauf.get(w.lauf_id);
-        return { ...wartepunktAusgabe(w, { mitLauf: lauf }), bezuege: s.bezuege.all(lauf.id).map(({ art, wert }) => ({ art, wert })) };
-      });
+      const sql = `SELECT w.* FROM wartepunkte w JOIN laeufe l ON l.id = w.lauf_id ${bedingungen.length ? `WHERE ${bedingungen.join(" AND ")}` : ""} ORDER BY w.frist, l.nummer`;
+      const alle = db.prepare(sql).all(...werte);
+      const treffer = passt ? alle.filter((w) => passt(artAngaben(s.lauf.get(w.lauf_id).prozess_id, w.element_id, w.version))) : alle;
+      return {
+        gesamt: treffer.length,
+        wartepunkte: treffer.slice(0, grenze).map((w) => {
+          const lauf = s.lauf.get(w.lauf_id);
+          return { ...wartepunktAusgabe(w, { mitLauf: lauf }), bezuege: s.bezuege.all(lauf.id).map((b) => ({ art: b.art, wert: b.wert })) };
+        })
+      };
     },
 
     // Offene Wartepunkte offener Läufe mit Frist bis einschließlich bis (Standard: heute, Berliner Zeit).
+    // alle: true liefert alle offenen Wartepunkte ohne Blick auf die Frist (bis ist dann null). art filtert wie in wartepunkteSuchen.
     // Wartepunkt-ID und Frist zusammen erkennen ein To-do wieder; nach verlängerter Frist ist es ein neues.
-    faelligeFristen({ bis } = {}) {
-      const tag = bis == null || bis === "" ? berlinerTag() : tagAus(bis, "bis");
+    faelligeFristen({ bis, alle = false, art } = {}) {
+      const ohneBis = bis == null || bis === "";
+      if (alle && !ohneBis) throw new LeitstandFehler("Bitte entweder bis oder alle angeben, nicht beides.");
+      const passt = artFilter(art);
+      const tag = alle ? null : ohneBis ? berlinerTag() : tagAus(bis, "bis");
       return {
         bis: tag,
         heute: berlinerTag(),
-        fristen: s.faellig.all(tag).map((w) => ({
+        fristen: s.faellig.all(tag, tag).map((w) => ({
           wartepunkt_id: w.id,
           frist: w.frist,
           lauf_id: w.lauf_id,
@@ -719,13 +825,14 @@ export function erstelleLeitstand(db, { holeProzess }) {
           auftrag: w.auftrag,
           bezuege: s.bezuege.all(w.lauf_id).map(({ art, wert }) => ({ art, wert })),
           element: anzeige(w.prozess_id, w.element_id, w.element_name),
+          ...artAngaben(w.prozess_id, w.element_id, w.version),
           worauf: w.worauf,
           merkmal: w.merkmal,
           erkennung: w.erkennung,
           bei_fristablauf: w.bei_fristablauf,
           weiter_bei: anzeige(w.prozess_id, w.weiter_element_id, w.weiter_element_name),
           seit: w.gesetzt
-        }))
+        })).filter((w) => !passt || passt(w))
       };
     },
 

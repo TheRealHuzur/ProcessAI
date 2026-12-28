@@ -471,6 +471,6 @@ function createRepository(db) {
     }
   };
   // Laufbuch (Phase 13); liest Prozesse über das Repository
-  repo.leitstand = erstelleLeitstand(db, { holeProzess: (id) => repo.holeProzess(id) });
+  repo.leitstand = erstelleLeitstand(db, { holeProzess: (id) => repo.holeProzess(id), holeVersion: (id, version) => repo.holeVersion(id, version) });
   return repo;
 }
