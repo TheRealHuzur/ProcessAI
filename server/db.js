@@ -141,7 +141,9 @@ export const MIGRATIONEN = [
      schluss_notiz TEXT NOT NULL DEFAULT ''
    );
    CREATE INDEX idx_wartepunkte_offen ON wartepunkte(status, frist);
-   CREATE INDEX idx_wartepunkte_lauf ON wartepunkte(lauf_id);`
+   CREATE INDEX idx_wartepunkte_lauf ON wartepunkte(lauf_id);`,
+  // 6: Kanal am Wartepunkt (Phase 17.3): wo das Ereignis eintrifft; leer heißt nicht angegeben. Erlaubte Werte prüft server/leitstand.js.
+  `ALTER TABLE wartepunkte ADD COLUMN kanal TEXT NOT NULL DEFAULT '';`
 ];
 
 // Prozessregister: Ordnerebenen, Länge von Ordnernamen und Kurzbeschreibung (wie im Portal-Modul Modellierung)

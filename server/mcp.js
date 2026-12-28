@@ -14,7 +14,7 @@ import { LlmError } from "./llm.js";
 import { erzeugeHandbuch, HandbuchFehler } from "./handbuch.js";
 import { PPWissen } from "./wissen.js";
 import { leseModellAusXml, neuesModdle } from "./modell-lesen.js";
-import { LeitstandFehler, FREIE_ARTEN, WARTE_ERGEBNISSE, WARTE_ARTEN, STAENDE } from "./leitstand.js";
+import { LeitstandFehler, FREIE_ARTEN, WARTE_ERGEBNISSE, WARTE_ARTEN, KANAELE, OHNE_KANAL, STAENDE } from "./leitstand.js";
 import { OrdnerFehler, ordnerNameAus, kurzbeschreibungAus, bereichsName, MAX_BEREICH_NAME, MAX_ORDNER_TIEFE, MAX_KURZBESCHREIBUNG, STANDARD_BEREICH } from "./db.js";
 import { stelleVersionWiederHer } from "./versionen.js";
 
@@ -29,7 +29,7 @@ Zwei Wege zum Modell: prozess_erzeugen und prozess_aendern lassen die KI der App
 Vor jeder Änderung prozess_lesen. modell_speichern und prozess_aendern ordnen das Diagramm neu an. arbeitshilfen_setzen ändert nur die Angaben an Schritten und lässt die Anordnung stehen.
 Prozesse liegen in Arbeitsbereichen (arbeitsbereiche_auflisten, arbeitsbereich_anlegen). Neue Prozesse ohne arbeitsbereich_id landen im Bereich "Allgemein"; prozess_verschieben legt einen Prozess in einen anderen Bereich.
 Jeder Bereich hat ein Prozessregister: Ordner bis ${MAX_ORDNER_TIEFE} Ebenen und je Prozess eine kurzbeschreibung für die Karte (register_lesen). Die kurzbeschreibung ist nicht die Arbeitshilfe (die heißt im Modell "beschreibung"). prozess_einordnen setzt Ordner und kurzbeschreibung ohne neue Version.
-Leitstand: Arbeitest du einen Prozess ab (z. B. aus dem Bereich Workbuddy), führe ein Laufbuch. lauf_anlegen zu Beginn, unterwegs lauf_eintragen (Schritt erledigt, Entscheidung, Zwischenstand, Notiz) mit element_id aus prozess_lesen. Wartet der Lauf, wartepunkt_setzen mit Frist (Pflicht), am Zwischenereignis oder am ereignisbasierten Gateway davor: Die art der Wartestelle (zeit, nachricht, bedingt) bestimmt, auf welchem Weg das Ereignis erkannt wird; geht es weiter, wartepunkt_schliessen und lauf_fortsetzen (immer mit der neuesten Prozessversion). Ruft ein Prozess einen anderen auf, aufruf_starten: der Aufruf ist ein eigener Lauf. Am Ende lauf_abschliessen (Endereignis, ohne_korrektur, Notiz) oder lauf_abbrechen. Der Leitstand führt Buch und steuert nicht; es gibt kein Löschen. Offenes zeigen laeufe_suchen, wartepunkte_suchen und fristen_faellig.`;
+Leitstand: Arbeitest du einen Prozess ab (z. B. aus dem Bereich Workbuddy), führe ein Laufbuch. lauf_anlegen zu Beginn, unterwegs lauf_eintragen (Schritt erledigt, Entscheidung, Zwischenstand, Notiz) mit element_id aus prozess_lesen. Wartet der Lauf, wartepunkt_setzen mit Frist (Pflicht) und Kanal (mail, system, gespraech; steht in der Arbeitshilfe), am Zwischenereignis oder am ereignisbasierten Gateway davor: Die art der Wartestelle (zeit, nachricht) kommt aus dem Modell, der Kanal sagt, wo das Ereignis eintrifft; geht es weiter, wartepunkt_schliessen und lauf_fortsetzen (immer mit der neuesten Prozessversion). Ruft ein Prozess einen anderen auf, aufruf_starten: der Aufruf ist ein eigener Lauf. Am Ende lauf_abschliessen (Endereignis, ohne_korrektur, Notiz) oder lauf_abbrechen. Der Leitstand führt Buch und steuert nicht; es gibt kein Löschen. Offenes zeigen laeufe_suchen, wartepunkte_suchen und fristen_faellig.`;
 
 export class WerkzeugFehler extends Error {}
 
@@ -788,6 +788,8 @@ ${systemPrompt()}`
 
 const LAUF_ID = { type: "string", description: "Lauf: id oder Nummer wie \"L-12\" (aus laeufe_suchen oder lauf_anlegen)" };
 const WARTE_ART = { type: "string", enum: WARTE_ARTEN, description: "Nur Wartepunkte dieser Art; ein ereignisbasiertes Gateway passt auch zu den Arten der Ereignisse dahinter" };
+const KANAL = { type: "string", enum: Object.keys(KANAELE), description: "Wo das Ereignis eintrifft, aus der Arbeitshilfe: mail, system (Knopf, Haken, Status in einer Anwendung) oder gespraech (Chat mit Patrick). Bei einem Zeitereignis weglassen" };
+const WARTE_KANAL = { type: "string", enum: [...Object.keys(KANAELE), OHNE_KANAL], description: "Nur Wartepunkte dieses Kanals; ohne: Wartepunkte ohne Kanal" };
 const WARTEPUNKT_ID = { type: "string", description: "wartepunkt_id aus lauf_lesen, wartepunkte_suchen oder fristen_faellig" };
 const ELEMENT_ID = (wozu) => ({ type: "string", description: `${wozu}: id eines Elements aus prozess_lesen (neueste Version)` });
 const BEZUEGE = {
@@ -908,7 +910,7 @@ function leitstandWerkzeuge(db) {
     {
       name: "wartepunkt_setzen",
       title: "Leitstand: Wartepunkt setzen",
-      description: "Der Lauf wartet an einem Element auf jemanden oder etwas. Kein Warten ohne Frist. Ein Lauf kann mehrere offene Wartepunkte haben (parallele Zweige). Solange einer offen ist, steht der Lauf auf „wartet“. Fällige Fristen zeigt fristen_faellig. Die Antwort nennt die art der Wartestelle aus dem Modell; hinweise melden, wenn das Element kein empfangendes Zwischenereignis und kein ereignisbasiertes Gateway ist.",
+      description: "Der Lauf wartet an einem Element auf jemanden oder etwas. Kein Warten ohne Frist. Ein Lauf kann mehrere offene Wartepunkte haben (parallele Zweige). Solange einer offen ist, steht der Lauf auf „wartet“. Fällige Fristen zeigt fristen_faellig. Die Antwort nennt die art der Wartestelle aus dem Modell; hinweise melden, wenn das Element keine Wartestelle ist (empfangendes Zwischenereignis oder ereignisbasiertes Gateway mit einem Nachrichtenereignis dahinter) oder der Kanal fehlt.",
       inputSchema: {
         type: "object",
         properties: {
@@ -917,6 +919,7 @@ function leitstandWerkzeuge(db) {
           worauf: { type: "string", description: "Auf wen oder was gewartet wird, z. B. „Antwort der Stadt Paderborn auf das Angebot“" },
           merkmal: { type: "string", description: "Hartes Merkmal zur Vorauswahl, z. B. Aktenzeichen, Angebotsnummer oder Organisation" },
           erkennung: { type: "string", description: "Ein Satz, woran man das Ereignis erkennt" },
+          kanal: KANAL,
           frist: TAG("Frist (Pflicht)"),
           bei_fristablauf: { type: "string", description: "Was laut Modell bei Fristablauf folgt" },
           weiter_bei_element_id: ELEMENT_ID("Stelle, an der es nach dem Ereignis weitergeht"),
@@ -925,7 +928,7 @@ function leitstandWerkzeuge(db) {
         required: ["lauf_id", "element_id", "worauf", "frist"]
       },
       annotations: SCHREIBEN,
-      run: async (a) => ls.wartepunktSetzen({ laufId: a.lauf_id, elementId: a.element_id, worauf: a.worauf, merkmal: a.merkmal, erkennung: a.erkennung, frist: a.frist, beiFristablauf: a.bei_fristablauf, weiterBeiElementId: a.weiter_bei_element_id, seit: a.seit })
+      run: async (a) => ls.wartepunktSetzen({ laufId: a.lauf_id, elementId: a.element_id, worauf: a.worauf, merkmal: a.merkmal, erkennung: a.erkennung, kanal: a.kanal, frist: a.frist, beiFristablauf: a.bei_fristablauf, weiterBeiElementId: a.weiter_bei_element_id, seit: a.seit })
     },
     {
       name: "wartepunkt_aendern",
@@ -939,6 +942,7 @@ function leitstandWerkzeuge(db) {
           worauf: { type: "string" },
           merkmal: { type: "string" },
           erkennung: { type: "string" },
+          kanal: { ...KANAL, enum: [...KANAL.enum, ""], description: `${KANAL.description}; "" entfernt ihn` },
           bei_fristablauf: { type: "string" },
           weiter_bei_element_id: ELEMENT_ID("Neue Stelle zum Weitermachen; \"\" entfernt sie"),
           grund: { type: "string", description: "Warum geändert wird, z. B. „Paderborn bittet um zwei Wochen mehr“" }
@@ -946,7 +950,7 @@ function leitstandWerkzeuge(db) {
         required: ["wartepunkt_id"]
       },
       annotations: SCHREIBEN,
-      run: async (a) => ls.wartepunktAendern({ wartepunktId: a.wartepunkt_id, frist: a.frist, worauf: a.worauf, merkmal: a.merkmal, erkennung: a.erkennung, beiFristablauf: a.bei_fristablauf, weiterBeiElementId: a.weiter_bei_element_id, grund: a.grund })
+      run: async (a) => ls.wartepunktAendern({ wartepunktId: a.wartepunkt_id, frist: a.frist, worauf: a.worauf, merkmal: a.merkmal, erkennung: a.erkennung, kanal: a.kanal, beiFristablauf: a.bei_fristablauf, weiterBeiElementId: a.weiter_bei_element_id, grund: a.grund })
     },
     {
       name: "wartepunkt_schliessen",
@@ -1005,7 +1009,7 @@ function leitstandWerkzeuge(db) {
     {
       name: "wartepunkte_suchen",
       title: "Leitstand: Wartepunkte auflisten und suchen",
-      description: "Offene Wartepunkte (mit nur_offen: false auch geschlossene) mit Lauf, Bezügen, Frist und Zahl der Treffer, früheste Frist zuerst. Zum Abgleich, ob ein Ereignis zu einem wartenden Lauf passt: nach merkmal, bezug oder text suchen. art der Wartestelle kommt aus dem Modell: zeit, nachricht, bedingt, sonst die Elementart; am ereignisbasierten Gateway nennt ereignisse die Ereignisse dahinter. gesamt zählt alle Passenden, auch über max hinaus.",
+      description: "Offene Wartepunkte (mit nur_offen: false auch geschlossene) mit Lauf, Bezügen, Frist und Zahl der Treffer, früheste Frist zuerst. Zum Abgleich, ob ein Ereignis zu einem wartenden Lauf passt: nach merkmal, bezug oder text suchen. art der Wartestelle kommt aus dem Modell: zeit, nachricht, bedingt, sonst die Elementart; am ereignisbasierten Gateway nennt ereignisse die Ereignisse dahinter. kanal sagt, wo das Ereignis eintrifft (leer: nicht angegeben). gesamt zählt alle Passenden, auch über max hinaus.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1013,20 +1017,21 @@ function leitstandWerkzeuge(db) {
           bezug: { type: "string" },
           text: { type: "string", description: "Sucht in worauf, Merkmal, Erkennung, Element und Auftrag" },
           art: WARTE_ART,
+          kanal: WARTE_KANAL,
           nur_offen: { type: "boolean", description: "Standard true" },
           max: MAX
         }
       },
       annotations: NUR_LESEN,
-      run: async (a) => ls.wartepunkteSuchen({ merkmal: textAus(a.merkmal), bezug: textAus(a.bezug), text: textAus(a.text), art: textAus(a.art), nurOffen: a.nur_offen !== false, max: a.max })
+      run: async (a) => ls.wartepunkteSuchen({ merkmal: textAus(a.merkmal), bezug: textAus(a.bezug), text: textAus(a.text), art: textAus(a.art), kanal: textAus(a.kanal), nurOffen: a.nur_offen !== false, max: a.max })
     },
     {
       name: "fristen_faellig",
       title: "Leitstand: fällige Fristen",
-      description: "Offene Wartepunkte offener Läufe, deren Frist bis zum Tag bis (Standard heute, Berliner Zeit) erreicht ist, mit allem, was für ein To-do nötig ist, auch der art der Wartestelle. Mit alle: true alle offenen Wartepunkte ohne Blick auf die Frist.",
-      inputSchema: { type: "object", properties: { bis: TAG("Bis einschließlich"), alle: { type: "boolean", description: "true: alle offenen Wartepunkte, nicht nur fällige; nicht zusammen mit bis" }, art: WARTE_ART } },
+      description: "Offene Wartepunkte offener Läufe, deren Frist bis zum Tag bis (Standard heute, Berliner Zeit) erreicht ist, mit allem, was für ein To-do nötig ist, auch art der Wartestelle und kanal. Mit alle: true alle offenen Wartepunkte ohne Blick auf die Frist.",
+      inputSchema: { type: "object", properties: { bis: TAG("Bis einschließlich"), alle: { type: "boolean", description: "true: alle offenen Wartepunkte, nicht nur fällige; nicht zusammen mit bis" }, art: WARTE_ART, kanal: WARTE_KANAL } },
       annotations: NUR_LESEN,
-      run: async (a) => ls.faelligeFristen({ bis: a.bis, alle: a.alle === true, art: textAus(a.art) })
+      run: async (a) => ls.faelligeFristen({ bis: a.bis, alle: a.alle === true, art: textAus(a.art), kanal: textAus(a.kanal) })
     },
     {
       name: "laeufe_des_prozesses",

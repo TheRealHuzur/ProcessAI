@@ -199,6 +199,7 @@
           offen ? fristMarke(w.frist, w.faellig) : knoten("span", { class: "ls-klein", text: `${ERGEBNIS_NAMEN[w.ergebnis] || w.ergebnis}, ${tagText(w.geschlossen)}` })),
         knoten("dl", { class: "ls-angaben ls-angaben--eng" },
           angabe("Wartet an", w.element),
+          w.kanal ? angabe("Kanal", w.kanal_name) : null,
           w.merkmal ? angabe("Merkmal", w.merkmal) : null,
           w.erkennung ? angabe("Erkennbar an", w.erkennung) : null,
           angabe("Frist", fristText(w.frist)),

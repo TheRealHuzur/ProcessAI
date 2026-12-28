@@ -28,7 +28,7 @@ const basisUrl = (req) => `${req.protocol}://${req.get("host")}`;
 
 // GET /api/leitstand/fristen?bis=JJJJ-MM-TT        fällige: Frist bis einschließlich bis (Standard heute, Berliner Zeit)
 // GET /api/leitstand/fristen?alle=1                alle offenen Wartepunkte offener Läufe, ohne Blick auf die Frist
-// Beides mit &art=nachricht (zeit, bedingt, aufgabe ...) auf eine Art begrenzbar (Phase 17.3).
+// Beides mit &art=nachricht (zeit, bedingt, aufgabe ...) und &kanal=mail (system, gespraech, ohne) begrenzbar (Phase 17.3).
 // Wartepunkt-ID und Frist zusammen erkennen eine Fälligkeit wieder; nach einer Verlängerung ist es eine neue.
 export function fristenRouter({ db }) {
   const router = express.Router();
@@ -42,7 +42,7 @@ export function fristenRouter({ db }) {
       return res.status(401).json({ fehler: "Zugang verweigert: Token fehlt oder stimmt nicht." });
     }
     try {
-      const ergebnis = db.leitstand.faelligeFristen({ bis: req.query.bis, alle: jaNein(req.query.alle, "alle"), art: req.query.art });
+      const ergebnis = db.leitstand.faelligeFristen({ bis: req.query.bis, alle: jaNein(req.query.alle, "alle"), art: req.query.art, kanal: req.query.kanal });
       const basis = basisUrl(req);
       return res.json({
         ...ergebnis,

@@ -83,7 +83,7 @@ after(() => {
 test("Migration 5 legt die Tabellen des Leitstands an", () => {
   const db = new DatabaseSync(path.join(tmp, "prozesspilot.db"));
   assert.equal(db.prepare("PRAGMA user_version").get().user_version, MIGRATIONEN.length);
-  assert.equal(MIGRATIONEN.length, 5);
+  assert.equal(MIGRATIONEN.length, 6);
   const tabellen = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
   for (const t of ["laeufe", "lauf_bezuege", "lauf_eintraege", "wartepunkte"]) assert.ok(tabellen.includes(t), t);
   db.close();
@@ -156,7 +156,7 @@ test("Ganzer Ablauf: Lauf, Verlauf, Aufruf, Wartepunkte, Treffer, Fortsetzen, Ab
   await abgelehnt("wartepunkt_setzen", { lauf_id: "L-1", element_id: "Gateway_Warten", worauf: "Antwort" }, /ohne Frist/);
   await abgelehnt("wartepunkt_setzen", { lauf_id: "L-1", element_id: "Gateway_Warten", worauf: "Antwort", frist: "2027-02-30" }, /JJJJ-MM-TT/);
   await abgelehnt("wartepunkt_setzen", { lauf_id: "L-1", element_id: "Gateway_Warten", worauf: "", frist: SPAET }, /worauf/);
-  const w1 = await ok("wartepunkt_setzen", {
+  const w1 = await ok("wartepunkt_setzen", { kanal: "mail",
     lauf_id: "L-1",
     element_id: "Gateway_Warten",
     worauf: "Antwort der Stadt Paderborn auf das Angebot",
@@ -408,7 +408,7 @@ test("Art der Wartestelle: aus dem Modell, Gateway mit Ereignissen dahinter, Hin
   f.nach = "Event_HakenGesetzt";
   const id = (await ok("modell_speichern", { modell, name: "Arten der Wartestellen" })).prozess_id;
   const lauf = (await ok("lauf_anlegen", { prozess_id: id, auftrag: "Arten prüfen" })).lauf;
-  const setze = (element_id) => ok("wartepunkt_setzen", { lauf_id: lauf, element_id, worauf: `Warten an ${element_id}`, merkmal: "ARTEN-1", frist: SPAET });
+  const setze = (element_id) => ok("wartepunkt_setzen", { lauf_id: lauf, element_id, worauf: `Warten an ${element_id}`, merkmal: "ARTEN-1", kanal: element_id === "Event_FristAbgelaufen" ? undefined : "system", frist: SPAET });
 
   const nachricht = await setze("Event_UnterlagenEingegangen");
   assert.deepEqual([nachricht.wartepunkt.art, nachricht.wartepunkt.art_name], ["nachricht", "Nachrichtenereignis"]);
@@ -463,6 +463,46 @@ test("Art der Wartestelle: aus dem Modell, Gateway mit Ereignissen dahinter, Hin
   await ok("modell_speichern", { prozess_id: id, modell: ohne });
   const nachher = (await ok("lauf_lesen", { lauf_id: lauf })).wartepunkte.find((w) => w.element_id === "Event_HakenGesetzt");
   assert.equal(nachher.art, "bedingt");
+  await ok("lauf_abbrechen", { lauf_id: lauf, grund: "Test beendet" });
+});
+
+test("Kanal am Wartepunkt: setzen, nachtragen, abfragen, Hinweis wenn er fehlt; Gateway nur mit Nachricht dahinter", async () => {
+  const modell = structuredClone(beispiel);
+  const id = (await ok("modell_speichern", { modell, name: "Kanäle" })).prozess_id;
+  const lauf = (await ok("lauf_anlegen", { prozess_id: id, auftrag: "Kanäle prüfen" })).lauf;
+  const setze = (element_id, kanal) => ok("wartepunkt_setzen", { lauf_id: lauf, element_id, worauf: "x", merkmal: "KANAL-1", kanal, frist: SPAET });
+  const mail = await setze("Event_UnterlagenEingegangen", "Mail");
+  assert.deepEqual([mail.wartepunkt.kanal, mail.wartepunkt.kanal_name, mail.hinweise], ["mail", "Mail", []]);
+  assert.equal(mail.lauf.wartet_auf[0].kanal, "mail");
+  await setze("Gateway_Warten", "gespraech");
+  const zeit = await setze("Event_FristAbgelaufen");
+  assert.deepEqual([zeit.wartepunkt.kanal, zeit.hinweise], ["", []], "ein Zeitereignis braucht keinen Kanal");
+  const offen = await setze("Event_UnterlagenEingegangen");
+  assert.match(offen.hinweise[0], /Kanal fehlt/);
+  await abgelehnt("wartepunkt_setzen", { lauf_id: lauf, element_id: "Gateway_Warten", worauf: "x", kanal: "fax", frist: SPAET }, /kanal muss/);
+
+  const suche = async (filter) => (await ok("wartepunkte_suchen", { merkmal: "KANAL-1", ...filter })).gesamt;
+  assert.deepEqual([await suche({ kanal: "mail" }), await suche({ kanal: "gespraech" }), await suche({ kanal: "system" }), await suche({ kanal: "ohne" }), await suche({ kanal: "ohne", art: "zeit" })], [1, 1, 0, 2, 1]);
+  await abgelehnt("wartepunkte_suchen", { kanal: "fax" }, /kanal muss/);
+
+  const geaendert = await ok("wartepunkt_aendern", { wartepunkt_id: offen.wartepunkt.wartepunkt_id, kanal: "system" });
+  assert.equal(geaendert.wartepunkt.kanal, "system");
+  assert.equal((await ok("wartepunkt_aendern", { wartepunkt_id: offen.wartepunkt.wartepunkt_id, erkennung: "Haken gesetzt" })).wartepunkt.kanal, "system", "andere Änderungen lassen ihn stehen");
+  const eintrag = (await ok("lauf_lesen", { lauf_id: lauf })).verlauf.find((e) => e.art === "wartepunkt_geaendert");
+  assert.deepEqual(eintrag.daten.kanal, { alt: "", neu: "system" });
+
+  const lese = { kopf: { Authorization: "Bearer lese-token" } };
+  const eigene = async (q) => (await http(`/api/leitstand/fristen?alle=1${q}`, lese)).json.fristen.filter((x) => x.merkmal === "KANAL-1").map((x) => `${x.art}/${x.kanal}`).sort();
+  assert.deepEqual(await eigene(""), ["ereignisgateway/gespraech", "nachricht/mail", "nachricht/system", "zeit/"]);
+  assert.deepEqual(await eigene("&kanal=mail"), ["nachricht/mail"]);
+  assert.deepEqual(await eigene("&art=nachricht&kanal=system"), ["nachricht/system"]);
+  assert.equal((await http("/api/leitstand/fristen?alle=1&kanal=fax", lese)).status, 400);
+
+  // Hinter dem Gateway liegt keine Nachricht mehr: Hinweis, keine Sperre
+  modell.elemente.find((e) => e.id === "Event_UnterlagenEingegangen").art = "zeit";
+  await ok("modell_speichern", { prozess_id: id, modell });
+  const nurZeit = await setze("Gateway_Warten", "mail");
+  assert.match(nurZeit.hinweise[0], /Nachrichtenereignis dahinter/);
   await ok("lauf_abbrechen", { lauf_id: lauf, grund: "Test beendet" });
 });
 
