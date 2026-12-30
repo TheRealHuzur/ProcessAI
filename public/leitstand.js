@@ -1,6 +1,6 @@
 // ProzessPilot Atelier: Leitstand, nur lesend. Geschrieben wird über Claude (MCP).
 // Drei Ansichten: offene Läufe aller Arbeitsbereiche (#leitstand), Läufe eines Prozesses (#laeufe=<prozess-id>),
-// ein Lauf mit Wartepunkten und Verlauf (#lauf=<lauf-id>). Daten von /api/leitstand (hinter der Passwortsperre).
+// ein Lauf mit Prozessmodell (lauf-modell.js), Wartepunkten und Verlauf (#lauf=<lauf-id>). Daten von /api/leitstand (hinter der Passwortsperre).
 //
 //   const ls = PPLeitstand.erstelle({ wurzel, titel, api });   api(pfad) wie in app.js (meldet 401 selbst)
 //   await ls.offene(); await ls.prozess(id); await ls.lauf(id);
@@ -63,10 +63,13 @@
 
   function erstelle({ wurzel, titel, api }) {
     let laufNr = 0;
+    let modell = null;
 
     function setze(ueberschrift, ...inhalt) {
+      if (modell) modell.abbauen();
+      modell = null;
       if (titel) titel.textContent = ueberschrift;
-      wurzel.replaceChildren(...inhalt);
+      wurzel.replaceChildren(...inhalt.filter(Boolean));
       wurzel.scrollTop = 0;
     }
 
@@ -230,16 +233,20 @@
           extra.length ? knoten("div", { class: "ls-eintrag-extra" }, extra) : null));
     }
 
+    const eingeklappt = (ueberschrift, inhalt) => knoten("details", { class: "ls-abschnitt" }, knoten("summary", {}, knoten("h3", { text: ueberschrift })), inhalt);
+
     async function lauf(id) {
       const l = await lade(`/api/leitstand/laeufe/${encodeURIComponent(id)}`);
       if (!l) return;
       const laufIds = new Map(l.aufrufe.map((k) => [k.lauf_id, `${k.lauf} ${k.prozess}`]));
       const offeneWp = l.wartepunkte.filter((w) => w.status === "offen");
       const zuWp = l.wartepunkte.filter((w) => w.status !== "offen");
+      const neuesModell = global.PPLaufModell.erstelle({ lauf: l, api });
       setze("Leitstand",
         knoten("div", { class: "ls-kopfzeile" },
           knoten("h2", { class: "ls-titel" }, `${l.lauf} · `, l.prozess),
           knoten("p", { class: "ls-auftrag", text: l.auftrag })),
+        neuesModell.element,
         knoten("dl", { class: "ls-angaben" },
           angabe("Stand", stelle(l)),
           angabe("Prozess", prozessLink(l.prozess_id, l.prozess), l.prozess_geloescht ? knoten("span", { class: "ls-klein", text: "gelöscht" }) : knoten("a", { class: "ls-klein", href: `#p=${encodeURIComponent(l.prozess_id)}`, text: "im Editor öffnen" })),
@@ -253,12 +260,14 @@
           l.beendet ? angabe("Beendet", zeitText(l.beendet)) : null),
         knoten("section", { class: "ls-abschnitt" },
           knoten("h3", { text: `Wartepunkte${offeneWp.length ? ` (${offeneWp.length} offen)` : ""}` }),
-          l.wartepunkte.length
-            ? knoten("ul", { class: "ls-wartepunkte" }, [...offeneWp, ...zuWp].map(wartepunktKarte))
-            : knoten("p", { class: "ls-leer-hinweis", text: "Keine Wartepunkte." })),
-        knoten("section", { class: "ls-abschnitt" },
-          knoten("h3", { text: "Verlauf" }),
-          knoten("ol", { class: "ls-verlauf" }, l.verlauf.map((e) => eintragZeile(e, laufIds)))));
+          offeneWp.length
+            ? knoten("ul", { class: "ls-wartepunkte" }, offeneWp.map(wartepunktKarte))
+            : knoten("p", { class: "ls-leer-hinweis", text: zuWp.length ? "Keine offenen Wartepunkte." : "Keine Wartepunkte." })),
+        zuWp.length ? eingeklappt(`Erledigte Wartepunkte (${zuWp.length})`, knoten("ul", { class: "ls-wartepunkte" }, zuWp.map(wartepunktKarte))) : null,
+        eingeklappt(`Verlauf (${l.verlauf.length})`, knoten("ol", { class: "ls-verlauf" }, l.verlauf.map((e) => eintragZeile(e, laufIds)))));
+      modell = neuesModell;
+      // Die Seite steht schon; das Modell kommt nach
+      modell.laden();
     }
 
     return { offene, prozess, lauf };
