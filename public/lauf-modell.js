@@ -250,10 +250,13 @@
       knopf("+", () => ausschnitt.zoome(1.3), "Größer");
       knopf("−", () => ausschnitt.zoome(1 / 1.3), "Kleiner");
       if (stellen.length) {
-        knopf(abbruch ? "Stelle des Abbruchs" : "Aktuelle Stelle", () => {
+        const name = abbruch ? "Stelle des Abbruchs" : "Aktuelle Stelle";
+        // Die Anzahl zeigt, dass es außerhalb des Ausschnitts noch weitere Stellen gibt
+        const mitZahl = stellen.length > 1 ? `${name} (${stellen.length})` : name;
+        knopf(mitZahl, () => {
           ausschnitt.auf(umriss([stellen[naechste]]));
           naechste = (naechste + 1) % stellen.length;
-        }, stellen.length > 1 ? `Aktuelle Stelle, ${stellen.length} reihum` : undefined);
+        }, stellen.length > 1 ? `${mitZahl}, reihum` : name);
       }
       knopf("Ganzes Modell", ausschnitt.ganz);
 
